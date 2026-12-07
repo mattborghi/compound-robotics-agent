@@ -5,10 +5,14 @@ description = "Phase 0: Monolithic cloud LLM baseline for a tabletop robotic man
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "fastapi>=0.165.2",
     "google-genai>=1.10.0",
+    "mujoco>=4.1.0",
+    "pillow>=13.0.0",
     "pydantic>=2.10.0",
     "python-dotenv>=1.0.1",
     "rich>=13.9.0",
+    "uvicorn[standard]>=0.55.0",
 ]
 
 [tool.uv]

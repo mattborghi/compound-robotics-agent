@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Compound Robotics Agent — MuJoCo 3D Studio</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-left">
+      <span class="logo-dot" aria-hidden="true"></span>
+      <div>
+        <h1>Compound Robotics Agent</h1>
+        <p class="subtitle" id="phase-label">Phase 0 — Monolithic Cloud Baseline</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span class="pill pill-model" id="model-badge">gemini-3.5-flash-lite</span>
+      <span class="pill pill-status" id="conn-badge">Connecting…</span>
+    </div>
+  </header>
+
+  <main class="workspace-grid">
+    <!-- Left Column: Interactive MuJoCo 3D Viewport + Scene Objects -->
+    <section class="viewport-column" aria-label="MuJoCo 3D Simulator">
+      <div class="viewport-card">
+        <div class="viewport-toolbar">
+          <div class="preset-group" role="group" aria-label="Camera presets">
+            <button type="button" class="btn-chip active" data-preset="isometric">Isometric</button>
+            <button type="button" class="btn-chip" data-preset="overhead">Overhead</button>
+            <button type="button" class="btn-chip" data-preset="side">Side</button>
+            <button type="button" class="btn-chip" data-preset="closeup">Close-up</button>
+          </div>
+          <div class="toolbar-actions">
+            <span class="hint-text">Drag: orbit · Right-drag: pan · Scroll: zoom</span>
+            <button type="button" class="btn-secondary" id="reset-btn">Reset Scene</button>
+          </div>
+        </div>
+
+        <div class="viewport-stage" id="viewport-stage" tabindex="0" aria-label="Interactive 3D MuJoCo robot view">
+          <img id="mujoco-frame" alt="MuJoCo 3D tabletop robotics simulation" draggable="false" />
+          <div class="hud-overlay">
+            <div class="hud-chip">EE: <span id="hud-ee">(0.50, 0.10, 0.40)</span></div>
+            <div class="hud-chip">Gripper: <span id="hud-gripper">Open</span></div>
+            <div class="hud-chip">Holding: <span id="hud-holding">None</span></div>
+          </div>
+          <div class="running-banner hidden" id="running-banner" role="status" aria-live="polite">
+            <span class="spinner" aria-hidden="true"></span>
+            <span id="running-label">Agent thinking…</span>
+          </div>
+        </div>
+
+        <!-- Legend & Object State Strip -->
+        <div class="objects-strip">
+          <div class="strip-header">
+            <h2>Workspace Objects</h2>
+            <div class="zone-legend">
+              <span class="legend-dot red"></span>bin_red
+              <span class="legend-dot blue"></span>bin_blue
+              <span class="legend-dot green"></span>safe_zone
+              <span class="legend-dot purple"></span>folding_mat
+            </div>
+          </div>
+          <div class="objects-grid" id="objects-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: Prompt Controls + Telemetry + Live Trace -->
+    <aside class="control-column" aria-label="Agent Controls and Telemetry">
+      <!-- Prompt & Suggestions Card -->
+      <section class="panel-card">
+        <div class="panel-header">
+          <h2>Task Prompt</h2>
+          <span class="badge-subtle" id="selected-scenario-badge">Custom Prompt</span>
+        </div>
+
+        <div class="suggestions-block">
+          <div class="suggestions-label">Benchmark Scenarios</div>
+          <div class="chip-list" id="benchmark-chips"></div>
+
+          <div class="suggestions-label">Try Custom Ideas</div>
+          <div class="chip-list" id="custom-chips"></div>
+        </div>
+
+        <form id="prompt-form" class="prompt-form">
+          <label for="prompt-input" class="visually-hidden">Robot task prompt</label>
+          <textarea
+            id="prompt-input"
+            rows="3"
+            placeholder="Describe a tabletop manipulation goal (Enter to run, Shift+Enter for newline)..."
+          ></textarea>
+          <div class="form-footer">
+            <label class="checkbox-label" id="slip-toggle-wrap">
+              <input type="checkbox" id="inject-slip-checkbox" />
+              <span>Inject grasp slip fault</span>
+            </label>
+            <button type="submit" class="btn-primary" id="run-btn">Run Task</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Live Telemetry KPIs -->
+      <section class="panel-card">
+        <div class="panel-header">
+          <h2>Live Telemetry</h2>
+          <span class="verify-badge hidden" id="verify-badge"></span>
+        </div>
+        <div class="kpi-grid">
+          <div class="kpi-box">
+            <span class="kpi-label">LLM Calls</span>
+            <strong class="kpi-value" id="kpi-calls">0</strong>
+          </div>
+          <div class="kpi-box">
+            <span class="kpi-label">Inference</span>
+            <strong class="kpi-value" id="kpi-latency">0.00s</strong>
+          </div>
+          <div class="kpi-box">
+            <span class="kpi-label">Tokens (In / Out)</span>
+            <strong class="kpi-value" id="kpi-tokens">0 / 0</strong>
+          </div>
+          <div class="kpi-box">
+            <span class="kpi-label">Est. $/1k Tasks</span>
+            <strong class="kpi-value" id="kpi-cost">$0.00</strong>
+          </div>
+        </div>
+        <p class="verify-detail hidden" id="verify-detail"></p>
+      </section>
+
+      <!-- Live Execution Trace -->
+      <section class="panel-card trace-card">
+        <div class="panel-header">
+          <h2>Execution Trace</h2>
+          <button type="button" class="btn-link" id="clear-trace-btn">Clear</button>
+        </div>
+        <div class="trace-list" id="trace-list" aria-live="polite">
+          <p class="trace-empty">Select a suggested benchmark scenario or write a custom prompt to run the robot agent.</p>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

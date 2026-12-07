@@ -19,10 +19,15 @@ This branch establishes the **before** picture: a working tabletop robotic manip
    uv run python main.py --scenario sort_single_block
    uv run python main.py --benchmark
    ```
-4. Or try a custom goal:
+4. Or try a custom goal from the CLI:
    ```bash
    uv run python main.py --goal "Put the glass cup in the safe zone without breaking it"
    ```
+5. Launch the **Interactive 3D MuJoCo Web UI**:
+   ```bash
+   uv run python web_app.py
+   ```
+   Open `http://127.0.0.1:8000` to orbit/zoom the MuJoCo 3D tabletop scene, click suggested benchmark or custom prompts, or type any custom goal while watching live token/latency telemetry and animated robot execution.
 
 ## What to Observe in Phase 0
 - **Agentic Token Multiplication:** Notice how even a simple block-sorting task triggers 4–6 sequential cloud round-trips, resending the full conversation history on every turn.
