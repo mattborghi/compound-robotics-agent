@@ -1,0 +1,75 @@
+# Compound Robotics Agent: Breaking the Giant-Agent Monopoly
+
+> **Can a business—or a robotic system—escape single-vendor AI lock-in and runaway agentic token costs by combining a lightweight decision/routing layer, local Small Language Models (SLMs), and offline distillation?**
+
+This repository is a hands-on, branch-by-branch engineering lab exploring how to evolve a **Tabletop Robotic Manipulation Agent** from a monolithic cloud LLM prototype (Phase 0) into a fast, low-cost, vendor-independent **Compound AI System** powered by local SLMs (`qwen2.5:7b` via Ollama) and task-specific LoRA adapters.
+
+---
+
+## Why Robotics?
+
+Even when cloud LLM APIs are cheap, **robotics exposes every flaw of monolithic cloud agents**:
+- **Token multiplication:** One manipulation goal (*"Sort the blocks, place the glass cup safely, and fold the cloth"*) triggers 10–30 sequential perception, motion, and verification tool calls.
+- **Latency & edge constraints:** Waiting 1–3 seconds per step for a cloud frontier model breaks real-time manipulation loops and fails offline.
+- **Natural System 2 / System 1 split:** High-level planning and fault recovery need frontier reasoning (*System 2*, called rarely), while routine motion primitives (`move_to`, `grasp`, `place`, `fold_cloth`) are bounded, structured tasks ideal for a local SLM (*System 1*, called frequently).
+
+```mermaid
+flowchart TD
+    G["Natural-Language Robot Goal"] --> R["Decision Model / Router\n(Fast Classifier)"]
+    R -- "Routine Motion Primitive\n(70%-90% of steps)" --> SLM["Local SLM (qwen2.5:7b via Ollama)\n+ Strict JSON Schema Decoding"]
+    R -- "Complex Planning / Fault Recovery" --> BIG["Cloud Frontier Model\n(Planner / Fallback)"]
+    BIG --> SUB["Sub-task Plan"]
+    SUB --> SLM
+    SLM --> VAL{"Deterministic Safety & Schema Validator"}
+    VAL -- "Valid" --> SIM["Tabletop Robot Simulator\n(move_to, grasp, place, fold_cloth, recover)"]
+    VAL -- "Unsafe / Invalid" --> BIG
+    SIM -. "Verified Execution Traces" .-> DIST["Offline LoRA Distillation"]
+```
+
+---
+
+## Repository Structure (One Branch per Phase)
+
+Each phase lives on its own branch so you can check out any stage, run the exact same 5 robotics benchmark scenarios, and run `git diff` between phases to see the exact architectural changes.
+
+| Phase | Branch | Core Architecture | Status |
+| :--- | :--- | :--- | :--- |
+| **Phase 0** | `phase-0-monolithic-baseline` | Tabletop robot simulator + single cloud LLM (`google-genai` SDK) + baseline latency/cost telemetry | Ready |
+| **Phase 1** | `phase-1-gateway-and-evals` | Decoupled OpenAI-compatible gateway + structured trace logging + automated golden eval suite | Planned |
+| **Phase 2** | `phase-2-router-and-local-slm` | Lightweight router + local `qwen2.5:7b` (Ollama) with constrained JSON decoding + cloud escalation fallback | Planned |
+| **Phase 3** | `phase-3-lora-distillation` | Offline distillation of logged frontier traces into a task-specific LoRA adapter | Planned |
+| **Phase 4** | `phase-4-multi-lora-serving` | Multi-LoRA serving (`vLLM` with `enable_lora=True`) hosting multiple specialist robot skills on one GPU | Planned |
+
+---
+
+## Live Benchmark Comparison (5 Robotics Scenarios)
+
+*Updated after completing each phase on the exact same 5 manipulation scenarios (`sort_single_block`, `fragile_cup_transfer`, `multi_object_cleanup`, `cloth_fold_workflow`, `slip_recovery`):*
+
+| Phase / Branch | Task Success Rate | Safety Violations | Avg Latency / Task | Cloud Tokens / Task | Est. Cost / 1k Tasks |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `phase-0-monolithic-baseline` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| `phase-1-gateway-and-evals` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| `phase-2-router-and-local-slm` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| `phase-3-lora-distillation` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| `phase-4-multi-lora-serving` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+
+---
+
+## Prerequisites
+
+- **Python 3.11+** & [`uv`](https://docs.astral.sh/uv/)
+- **Google AI Studio API Key** (free tier) for the cloud frontier baseline & planner
+- **[Ollama](https://ollama.com/)** with `qwen2.5:7b` (used starting in Phase 2; runs comfortably on an 8 GB VRAM GPU)
+
+---
+
+## Foundational Papers & Reading
+
+- **Compound AI Systems:** [The Shift from Models to Compound AI Systems](https://bair.berkeley.edu/blog/2024/02/18/compound-ai-systems/) (BAIR Blog)
+- **SLMs for Agents:** [Small Language Models are the Future of Agentic AI](https://arxiv.org/abs/2506.02153) (Belcak et al., NVIDIA Research)
+- **Dynamic Routing:** [RouteLLM: Learning to Route LLMs with Preference Data](https://arxiv.org/abs/2406.18665) (Ong et al., LMSYS / UC Berkeley)
+- **LLM Cascades:** [FrugalGPT: How to Use LLMs While Reducing Cost and Improving Performance](https://arxiv.org/abs/2305.05176) (Chen, Zaharia, Zou — Stanford)
+- **Constrained Decoding:** [XGrammar: Flexible and Efficient Structured Generation Engine](https://arxiv.org/abs/2411.15100) (Dong et al.)
+- **Multi-LoRA Serving:** [S-LoRA: Serving Thousands of Concurrent LoRA Adapters](https://arxiv.org/abs/2311.03285) (Sheng et al., UC Berkeley)
+- **Agent Engineering & Evals:** [Building Effective Agents](https://www.anthropic.com/engineering/building-effective-agents) (Anthropic) & [Your AI Product Needs Evals](https://hamel.dev/blog/posts/evals/) (Hamel Husain)

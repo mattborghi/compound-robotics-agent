@@ -1,0 +1,25 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Runtime traces & model artifacts
+traces/*.jsonl
+!traces/.gitkeep
+adapters/
+checkpoints/
+*.safetensors
+*.gguf
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
