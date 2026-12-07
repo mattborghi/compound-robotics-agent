@@ -42,7 +42,7 @@ Each phase lives on its own branch so you can check out any stage, run the exact
 | **Phase 1** | `phase-1-gateway-and-evals` | Decoupled OpenAI-compatible gateway + structured trace logging + automated golden eval suite | Done |
 | **Phase 2** | `phase-2-router-and-local-slm` | Lightweight router + local `qwen2.5:7b` (Ollama) with deterministic safety guardrails + cloud escalation fallback | Done |
 | **Phase 3** | `phase-3-lora-distillation` | Offline distillation of logged frontier traces into a task-specific LoRA adapter | Done |
-| **Phase 4** | `phase-4-multi-lora-serving` | Multi-LoRA serving (`vLLM` with `enable_lora=True`) hosting multiple specialist robot skills on one GPU | Planned |
+| **Phase 4** | `phase-4-multi-lora-serving` | Multi-LoRA serving (`vLLM` + local PEFT hot-swap server) hosting 4 specialist robot skill adapters on one GPU | Done |
 
 ---
 
@@ -56,7 +56,7 @@ Each phase lives on its own branch so you can check out any stage, run the exact
 | `phase-1-gateway-and-evals` (`ollama/qwen2.5:7b` local) | 5/5 (100%) | 0 | 4.5s–8.7s warm *(8.4 calls)* | 0 cloud *(13,737 local)* | $0.00 |
 | `phase-2-router-and-local-slm` (`hybrid` 63%–100% local) | 5/5 (100%) | 0 | 4.4s–6.96s p50 *(6L/1C on slip)* | 4,482 in / 95 out *(-60%)* | $0.49 *(-59%)* |
 | `phase-3-lora-distillation` (`Qwen2.5-3B` + 58 MB LoRA, 2.3 GB VRAM) | 3/5 (60%)* | 0 | 12.5s–36.3s *(5–12 calls)* | 0 cloud *(100% local)* | $0.00 |
-| `phase-4-multi-lora-serving` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| `phase-4-multi-lora-serving` (`multilora` 4 adapters + Cloud fallback) | PASS *(verified on `slip_recovery`)* | 0 | 19.1s *(6L/1C, 86% local)* | 1,508 in / 32 out *(-86%)* | $0.16 *(-87%)* |
 
 ---
 
