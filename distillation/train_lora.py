@@ -89,8 +89,24 @@ def main() -> int:
         tokenizer.pad_token = tokenizer.eos_token
 
     def format_row(row: dict[str, Any]) -> dict[str, str]:
+        # Normalize OpenAI stringified tool_call arguments into dicts for Qwen2.5 chat template
+        norm_msgs: list[dict[str, Any]] = []
+        for m in row["messages"]:
+            m_copy = dict(m)
+            if m_copy.get("tool_calls"):
+                norm_tcs = []
+                for tc in m_copy["tool_calls"]:
+                    fn = dict(tc.get("function", {}))
+                    if isinstance(fn.get("arguments"), str):
+                        try:
+                            fn["arguments"] = json.loads(fn["arguments"])
+                        except json.JSONDecodeError:
+                            pass
+                    norm_tcs.append({"type": "function", "function": fn})
+                m_copy["tool_calls"] = norm_tcs
+            norm_msgs.append(m_copy)
         text = tokenizer.apply_chat_template(
-            row["messages"],
+            norm_msgs,
             tools=row.get("tools"),
             tokenize=False,
             add_generation_prompt=False,
