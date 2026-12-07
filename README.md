@@ -34,7 +34,7 @@ Each phase lives on its own branch so you can check out any stage, run the exact
 
 | Phase | Branch | Core Architecture | Status |
 | :--- | :--- | :--- | :--- |
-| **Phase 0** | `phase-0-monolithic-baseline` | Tabletop robot simulator + single cloud LLM (`google-genai` SDK) + baseline latency/cost telemetry | Ready |
+| **Phase 0** | `phase-0-monolithic-baseline` | Tabletop robot simulator + single cloud LLM (`google-genai` SDK) + baseline latency/cost telemetry | Done |
 | **Phase 1** | `phase-1-gateway-and-evals` | Decoupled OpenAI-compatible gateway + structured trace logging + automated golden eval suite | Planned |
 | **Phase 2** | `phase-2-router-and-local-slm` | Lightweight router + local `qwen2.5:7b` (Ollama) with constrained JSON decoding + cloud escalation fallback | Planned |
 | **Phase 3** | `phase-3-lora-distillation` | Offline distillation of logged frontier traces into a task-specific LoRA adapter | Planned |
@@ -48,7 +48,7 @@ Each phase lives on its own branch so you can check out any stage, run the exact
 
 | Phase / Branch | Task Success Rate | Safety Violations | Avg Latency / Task | Cloud Tokens / Task | Est. Cost / 1k Tasks |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| `phase-0-monolithic-baseline` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| `phase-0-monolithic-baseline` (`gemini-3.5-flash-lite`) | 5/5 (100%) | 0 | 6.94s *(8.8 calls)* | 11,095 in / 200 out | $1.19 |
 | `phase-1-gateway-and-evals` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
 | `phase-2-router-and-local-slm` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
 | `phase-3-lora-distillation` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
