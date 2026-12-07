@@ -139,7 +139,7 @@ def main() -> int:
         gradient_accumulation_steps=4,
         learning_rate=args.lr,
         lr_scheduler_type="cosine",
-        warmup_ratio=0.05,
+        warmup_steps=2,
         logging_steps=5,
         save_strategy="epoch",
         eval_strategy="epoch" if val_ds is not None else "no",
