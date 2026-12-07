@@ -1,9 +1,9 @@
-"""Real MuJoCo Physics Tabletop Robotic Manipulation Simulator.
+"""Real MuJoCo Physics 6-DOF SO-ARM100 Tabletop Robotic Manipulation Simulator.
 
-Uses `mujoco.mj_step` with gravity, `<freejoint/>` dynamic rigid bodies,
-collision walls, elliptic friction cones, and an actuated 3-axis Cartesian
-gantry + parallel-jaw gripper. Supports both headless CLI benchmarking and
-real-time EGL 3D rendering for the web UI.
+Uses the official MuJoCo Menagerie `trs_so_arm100` (Apache-2.0) 6-DOF articulated
+arm (`Rotation`, `Pitch`, `Elbow`, `Wrist_Pitch`, `Wrist_Roll`, `Jaw`) with
+Damped Least-Squares Jacobian Inverse Kinematics (`mj_jacSite`), gravity,
+`<freejoint/>` dynamic rigid bodies, elliptic friction cones, and contact checks.
 """
 
 from __future__ import annotations
@@ -11,7 +11,8 @@ from __future__ import annotations
 import io
 import math
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 # Must be set before importing mujoco for headless GPU rendering on Linux
@@ -21,238 +22,62 @@ import mujoco
 import numpy as np
 from PIL import Image
 
+SCENE_XML_PATH = (
+    Path(__file__).resolve().parent.parent / "assets" / "trs_so_arm100" / "tabletop_scene.xml"
+)
+
 WORKSPACE_BOUNDS = {
-    "x": (0.04, 0.96),
-    "y": (0.04, 0.96),
-    "z": (0.02, 0.56),
+    "x": (0.14, 0.86),
+    "y": (0.16, 0.64),
+    "z": (0.01, 0.38),
 }
 
+ROBOT_BASE_XY = (0.50, 0.20)
+HOME_QPOS = np.array([0.0, -1.85, 1.65, 1.40, -1.57, 0.95], dtype=float)
+JAW_OPEN = 0.95
+JAW_CLOSED = -0.12
+
 ZONES: dict[str, tuple[float, float, float]] = {
-    "home": (0.50, 0.10, 0.40),
-    "bin_red": (0.15, 0.80, 0.06),
-    "bin_blue": (0.85, 0.80, 0.06),
-    "safe_zone": (0.50, 0.85, 0.05),
-    "folding_mat": (0.50, 0.45, 0.03),
+    "home": (0.50, 0.39, 0.16),
+    "bin_red": (0.27, 0.44, 0.04),
+    "bin_blue": (0.73, 0.44, 0.04),
+    "safe_zone": (0.50, 0.50, 0.03),
+    "folding_mat": (0.50, 0.37, 0.02),
 }
 
 ZONE_RADII: dict[str, float] = {
-    "bin_red": 0.095,
-    "bin_blue": 0.095,
-    "safe_zone": 0.11,
-    "folding_mat": 0.15,
+    "bin_red": 0.062,
+    "bin_blue": 0.062,
+    "safe_zone": 0.068,
+    "folding_mat": 0.082,
 }
 
 CAMERA_PRESETS: dict[str, dict[str, Any]] = {
     "isometric": {
-        "azimuth": 135.0,
-        "elevation": -32.0,
-        "distance": 1.38,
-        "lookat": [0.50, 0.50, 0.14],
+        "azimuth": 132.0,
+        "elevation": -28.0,
+        "distance": 0.86,
+        "lookat": [0.50, 0.38, 0.09],
     },
     "overhead": {
         "azimuth": 90.0,
         "elevation": -86.0,
-        "distance": 1.45,
-        "lookat": [0.50, 0.50, 0.05],
+        "distance": 0.88,
+        "lookat": [0.50, 0.39, 0.03],
     },
     "side": {
         "azimuth": 180.0,
         "elevation": -18.0,
-        "distance": 1.28,
-        "lookat": [0.50, 0.52, 0.18],
+        "distance": 0.82,
+        "lookat": [0.50, 0.38, 0.12],
     },
     "closeup": {
         "azimuth": 122.0,
-        "elevation": -24.0,
-        "distance": 0.92,
-        "lookat": [0.48, 0.55, 0.12],
+        "elevation": -22.0,
+        "distance": 0.56,
+        "lookat": [0.49, 0.40, 0.08],
     },
 }
-
-# Real physics MJCF: gravity=-9.81, actuated Cartesian gantry + parallel-jaw gripper,
-# dynamic <freejoint/> objects, and physical bin walls.
-PHYSICS_SCENE_XML = """
-<mujoco model="compound_robotics_physics">
-  <compiler angle="degree" coordinate="local"/>
-
-  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"
-          cone="elliptic" impratio="10" noslip_iterations="3"/>
-
-  <visual>
-    <global offwidth="1024" offheight="768"/>
-    <headlight diffuse="0.55 0.55 0.58" ambient="0.32 0.32 0.35" specular="0.25 0.25 0.25"/>
-    <rgba haze="0.10 0.12 0.16 1"/>
-    <quality shadowsize="2048"/>
-  </visual>
-
-  <default>
-    <geom solref="0.008 1" solimp="0.95 0.99 0.001" condim="4" friction="1.2 0.015 0.005"/>
-  </default>
-
-  <asset>
-    <texture name="sky_tex" type="skybox" builtin="gradient"
-             rgb1="0.11 0.14 0.20" rgb2="0.05 0.07 0.11" width="512" height="512"/>
-    <texture name="table_grid" type="2d" builtin="checker"
-             rgb1="0.20 0.23 0.28" rgb2="0.17 0.20 0.25"
-             width="512" height="512" mark="edge" markrgb="0.28 0.33 0.40"/>
-    <material name="table_mat" texture="table_grid" texrepeat="10 10"
-              specular="0.15" shininess="0.2" reflectance="0.06"/>
-    <material name="frame_mat" rgba="0.10 0.12 0.16 1" specular="0.3" shininess="0.4"/>
-    <material name="arm_metal" rgba="0.72 0.76 0.82 1" specular="0.6" shininess="0.7"/>
-    <material name="arm_dark" rgba="0.18 0.21 0.26 1" specular="0.4" shininess="0.5"/>
-    <material name="arm_accent" rgba="0.18 0.68 0.95 1" specular="0.5" shininess="0.6"/>
-    <material name="rubber_pad" rgba="0.12 0.78 0.95 1" specular="0.1" shininess="0.1"/>
-    <material name="bin_red_mat" rgba="0.78 0.22 0.24 0.94" specular="0.2"/>
-    <material name="bin_blue_mat" rgba="0.20 0.46 0.84 0.94" specular="0.2"/>
-    <material name="safe_mat" rgba="0.14 0.62 0.42 0.92" specular="0.15"/>
-    <material name="fold_mat" rgba="0.36 0.30 0.62 0.94" specular="0.1"/>
-    <material name="red_block_mat" rgba="0.90 0.24 0.22 1" specular="0.25" shininess="0.3"/>
-    <material name="blue_block_mat" rgba="0.22 0.52 0.95 1" specular="0.25" shininess="0.3"/>
-    <material name="glass_mat" rgba="0.62 0.90 0.98 0.72" specular="0.9" shininess="0.9"/>
-    <material name="glass_broken_mat" rgba="0.95 0.28 0.20 0.85" specular="0.8" shininess="0.8"/>
-    <material name="cloth_mat" rgba="0.94 0.91 0.84 1" specular="0.05" shininess="0.05"/>
-  </asset>
-
-  <worldbody>
-    <!-- Studio Lighting -->
-    <light pos="0.5 0.0 1.4" dir="0 0.3 -1" diffuse="0.85 0.85 0.90" specular="0.35 0.35 0.35" castshadow="true"/>
-    <light pos="1.3 0.8 1.1" dir="-0.7 -0.3 -0.8" diffuse="0.45 0.48 0.55" castshadow="false"/>
-    <light pos="-0.4 0.7 1.0" dir="0.7 -0.2 -0.8" diffuse="0.35 0.40 0.50" castshadow="false"/>
-
-    <!-- Floor & Tabletop (surface at z = 0.0) -->
-    <geom name="floor" type="plane" pos="0.5 0.5 -0.06" size="3 3 0.1" rgba="0.07 0.09 0.12 1" contype="0" conaffinity="0"/>
-    <geom name="tabletop" type="box" pos="0.5 0.5 -0.025" size="0.54 0.54 0.025" material="table_mat" friction="1.0 0.01 0.005"/>
-    <geom name="table_trim_n" type="box" pos="0.5 1.05 -0.015" size="0.55 0.012 0.035" material="frame_mat" contype="0" conaffinity="0"/>
-    <geom name="table_trim_s" type="box" pos="0.5 -0.05 -0.015" size="0.55 0.012 0.035" material="frame_mat" contype="0" conaffinity="0"/>
-    <geom name="table_trim_e" type="box" pos="1.05 0.5 -0.015" size="0.012 0.55 0.035" material="frame_mat" contype="0" conaffinity="0"/>
-    <geom name="table_trim_w" type="box" pos="-0.05 0.5 -0.015" size="0.012 0.55 0.035" material="frame_mat" contype="0" conaffinity="0"/>
-
-    <!-- Static Gantry Frame Pillars & Side Rails -->
-    <geom name="pillar_nw" type="cylinder" pos="0.02 0.98 0.35" size="0.018 0.35" material="frame_mat" contype="0" conaffinity="0"/>
-    <geom name="pillar_ne" type="cylinder" pos="0.98 0.98 0.35" size="0.018 0.35" material="frame_mat" contype="0" conaffinity="0"/>
-    <geom name="pillar_sw" type="cylinder" pos="0.02 0.02 0.35" size="0.018 0.35" material="frame_mat" contype="0" conaffinity="0"/>
-    <geom name="pillar_se" type="cylinder" pos="0.98 0.02 0.35" size="0.018 0.35" material="frame_mat" contype="0" conaffinity="0"/>
-    <geom name="rail_w" type="box" pos="0.02 0.5 0.70" size="0.016 0.49 0.016" material="arm_dark" contype="0" conaffinity="0"/>
-    <geom name="rail_e" type="box" pos="0.98 0.5 0.70" size="0.016 0.49 0.016" material="arm_dark" contype="0" conaffinity="0"/>
-
-    <!-- Zone 1: bin_red at (0.15, 0.80) with physical walls -->
-    <body name="zone_bin_red" pos="0.15 0.80 0.0">
-      <geom type="box" pos="0 0 0.004" size="0.095 0.095 0.004" material="bin_red_mat"/>
-      <geom type="box" pos="0 0.092 0.030" size="0.095 0.006 0.030" material="bin_red_mat"/>
-      <geom type="box" pos="0 -0.092 0.030" size="0.095 0.006 0.030" material="bin_red_mat"/>
-      <geom type="box" pos="0.092 0 0.030" size="0.006 0.095 0.030" material="bin_red_mat"/>
-      <geom type="box" pos="-0.092 0 0.030" size="0.006 0.095 0.030" material="bin_red_mat"/>
-    </body>
-
-    <!-- Zone 2: bin_blue at (0.85, 0.80) with physical walls -->
-    <body name="zone_bin_blue" pos="0.85 0.80 0.0">
-      <geom type="box" pos="0 0 0.004" size="0.095 0.095 0.004" material="bin_blue_mat"/>
-      <geom type="box" pos="0 0.092 0.030" size="0.095 0.006 0.030" material="bin_blue_mat"/>
-      <geom type="box" pos="0 -0.092 0.030" size="0.095 0.006 0.030" material="bin_blue_mat"/>
-      <geom type="box" pos="0.092 0 0.030" size="0.006 0.095 0.030" material="bin_blue_mat"/>
-      <geom type="box" pos="-0.092 0 0.030" size="0.006 0.095 0.030" material="bin_blue_mat"/>
-    </body>
-
-    <!-- Zone 3: safe_zone at (0.50, 0.85) -->
-    <body name="zone_safe" pos="0.50 0.85 0.0">
-      <geom type="cylinder" pos="0 0 0.004" size="0.105 0.004" material="safe_mat"/>
-      <geom type="cylinder" pos="0 0 0.007" size="0.088 0.002" rgba="0.22 0.82 0.58 0.88" contype="0" conaffinity="0"/>
-    </body>
-
-    <!-- Zone 4: folding_mat at (0.50, 0.45) -->
-    <body name="zone_folding_mat" pos="0.50 0.45 0.0">
-      <geom type="box" pos="0 0 0.003" size="0.145 0.115 0.003" material="fold_mat"/>
-      <geom type="box" pos="0 0 0.005" size="0.132 0.102 0.002" rgba="0.46 0.40 0.76 0.90" contype="0" conaffinity="0"/>
-    </body>
-
-    <!-- Actuated 3-DOF Cartesian Gantry + Parallel-Jaw Gripper -->
-    <body name="gantry_y_bridge" pos="0.50 0.0 0.70">
-      <inertial pos="0 0 0" mass="1.0" diaginertia="0.05 0.05 0.05"/>
-      <joint name="joint_y" type="slide" axis="0 1 0" range="0.02 0.98" damping="40" armature="0.2"/>
-      <geom type="box" size="0.49 0.020 0.018" material="arm_metal" contype="0" conaffinity="0"/>
-
-      <body name="gantry_x_carriage" pos="-0.50 0 0">
-        <inertial pos="0 0 0" mass="0.8" diaginertia="0.02 0.02 0.02"/>
-        <joint name="joint_x" type="slide" axis="1 0 0" range="0.02 0.98" damping="40" armature="0.2"/>
-        <geom type="box" size="0.042 0.042 0.026" material="arm_dark" contype="0" conaffinity="0"/>
-        <geom type="cylinder" pos="0 0 -0.14" size="0.016 0.14" material="arm_metal" contype="0" conaffinity="0"/>
-
-        <!-- Vertical Z Mast + End-Effector (joint_z = 0 puts grasp center at z = 0.0) -->
-        <body name="ee_wrist" pos="0 0 -0.70">
-          <inertial pos="0 0 0.08" mass="0.6" diaginertia="0.01 0.01 0.01"/>
-          <joint name="joint_z" type="slide" axis="0 0 1" range="0.015 0.58" damping="50" armature="0.2"/>
-
-          <!-- Vertical rod up to carriage -->
-          <geom type="cylinder" pos="0 0 0.24" size="0.011 0.18" material="arm_metal" contype="0" conaffinity="0"/>
-          <!-- Wrist collar & palm (above grasp center z=0 so fingers surround object) -->
-          <geom type="cylinder" pos="0 0 0.082" size="0.028 0.022" material="arm_dark" contype="0" conaffinity="0"/>
-          <geom type="cylinder" pos="0 0 0.062" size="0.030 0.006" material="arm_accent" contype="0" conaffinity="0"/>
-          <geom name="gripper_palm" type="box" pos="0 0 0.048" size="0.058 0.018 0.010" material="arm_dark"/>
-          <site name="ee_center" pos="0 0 0" size="0.006" rgba="0.18 0.78 0.98 0.5"/>
-
-          <!-- Left Finger (slides along -X; qpos=0.052 is open, qpos=0.020 is closed) -->
-          <body name="finger_left" pos="0 0 0.008">
-            <inertial pos="-0.006 0 0" mass="0.10" diaginertia="0.001 0.001 0.001"/>
-            <joint name="joint_finger_l" type="slide" axis="-1 0 0" range="0.008 0.056" damping="12" armature="0.05"/>
-            <geom name="finger_l_body" type="box" pos="-0.007 0 0.012" size="0.007 0.014 0.030" material="arm_metal" contype="0" conaffinity="0"/>
-            <geom name="finger_l_pad" type="box" pos="-0.003 0 -0.004" size="0.0035 0.016 0.024"
-                  material="rubber_pad" friction="2.2 0.03 0.01" condim="4"/>
-          </body>
-
-          <!-- Right Finger (slides along +X; qpos=0.052 is open, qpos=0.020 is closed) -->
-          <body name="finger_right" pos="0 0 0.008">
-            <inertial pos="0.006 0 0" mass="0.10" diaginertia="0.001 0.001 0.001"/>
-            <joint name="joint_finger_r" type="slide" axis="1 0 0" range="0.008 0.056" damping="12" armature="0.05"/>
-            <geom name="finger_r_body" type="box" pos="0.007 0 0.012" size="0.007 0.014 0.030" material="arm_metal" contype="0" conaffinity="0"/>
-            <geom name="finger_r_pad" type="box" pos="0.003 0 -0.004" size="0.0035 0.016 0.024"
-                  material="rubber_pad" friction="2.2 0.03 0.01" condim="4"/>
-          </body>
-        </body>
-      </body>
-    </body>
-
-    <!-- Dynamic Rigid Objects with <freejoint/> -->
-    <body name="red_block" pos="0.25 0.35 0.031">
-      <freejoint name="red_block_jnt"/>
-      <geom name="red_block_geom" type="box" size="0.028 0.028 0.028" mass="0.10"
-            material="red_block_mat" friction="1.4 0.02 0.008" condim="4"/>
-    </body>
-
-    <body name="blue_block" pos="0.75 0.35 0.031">
-      <freejoint name="blue_block_jnt"/>
-      <geom name="blue_block_geom" type="box" size="0.028 0.028 0.028" mass="0.10"
-            material="blue_block_mat" friction="1.4 0.02 0.008" condim="4"/>
-    </body>
-
-    <body name="glass_cup" pos="0.35 0.55 0.044">
-      <freejoint name="glass_cup_jnt"/>
-      <geom name="glass_cup_geom" type="cylinder" size="0.025 0.042" mass="0.08"
-            material="glass_mat" friction="1.3 0.02 0.008" condim="4"/>
-      <geom name="glass_cup_rim" type="cylinder" pos="0 0 0.040" size="0.0265 0.003"
-            rgba="0.82 0.96 1.0 0.90" contype="0" conaffinity="0"/>
-    </body>
-
-    <body name="cotton_cloth" pos="0.70 0.55 0.014">
-      <freejoint name="cotton_cloth_jnt"/>
-      <geom name="cotton_cloth_geom" type="box" size="0.034 0.052 0.012" mass="0.06"
-            material="cloth_mat" friction="1.5 0.02 0.008" condim="4"/>
-      <!-- Visual cloth drape wings (non-colliding so gripper grabs center cleanly) -->
-      <geom name="cloth_wing_l" type="box" pos="-0.046 0 -0.004" size="0.016 0.052 0.006"
-            material="cloth_mat" contype="0" conaffinity="0"/>
-      <geom name="cloth_wing_r" type="box" pos="0.046 0 -0.004" size="0.016 0.052 0.006"
-            material="cloth_mat" contype="0" conaffinity="0"/>
-    </body>
-  </worldbody>
-
-  <actuator>
-    <position name="act_x" joint="joint_x" kp="600" kv="90" forcerange="-200 200"/>
-    <position name="act_y" joint="joint_y" kp="600" kv="90" forcerange="-200 200"/>
-    <position name="act_z" joint="joint_z" kp="800" kv="110" forcerange="-250 250"/>
-    <position name="act_fl" joint="joint_finger_l" kp="260" kv="28" forcerange="-35 35"/>
-    <position name="act_fr" joint="joint_finger_r" kp="260" kv="28" forcerange="-35 35"/>
-  </actuator>
-</mujoco>
-"""
 
 
 @dataclass
@@ -264,16 +89,11 @@ class SimObjectMeta:
     deformable: bool = False
     folded: bool = False
     broken: bool = False
-    grasp_half_width: float = 0.028
-    grasp_z_offset: float = 0.030
+    grasp_z_offset: float = 0.016
 
 
 class MuJoCoTabletopSim:
-    """Real MuJoCo physics tabletop manipulation simulator.
-
-    Exposes the exact same 7 tool primitives as the original `TabletopRobotSim`
-    so CLI benchmarks and the 3D Web UI execute identical physics.
-    """
+    """Real MuJoCo physics 6-DOF SO-ARM100 manipulation simulator with Jacobian IK."""
 
     def __init__(
         self,
@@ -281,8 +101,9 @@ class MuJoCoTabletopSim:
         render_width: int = 860,
         render_height: int = 540,
     ) -> None:
-        self.model = mujoco.MjModel.from_xml_string(PHYSICS_SCENE_XML)
+        self.model = mujoco.MjModel.from_xml_path(str(SCENE_XML_PATH))
         self.data = mujoco.MjData(self.model)
+        self._ik_data = mujoco.MjData(self.model)
 
         self.render_width = render_width
         self.render_height = render_height
@@ -300,42 +121,46 @@ class MuJoCoTabletopSim:
 
         # Optional tick callback invoked every `_steps_per_frame` physics steps (used by Web UI)
         self.on_physics_tick: Callable[[], None] | None = None
-        self._steps_per_frame: int = 18  # 18 * 2ms = 36ms (~28 FPS)
+        self._steps_per_frame: int = 16  # 16 * 2ms = 32ms (~31 FPS)
 
         self._meta: dict[str, SimObjectMeta] = {
             "red_block": SimObjectMeta(
                 id="red_block",
                 name="Red Wooden Block",
                 color="red",
-                grasp_half_width=0.028,
-                grasp_z_offset=0.028,
+                grasp_z_offset=0.016,
             ),
             "blue_block": SimObjectMeta(
                 id="blue_block",
                 name="Blue Wooden Block",
                 color="blue",
-                grasp_half_width=0.028,
-                grasp_z_offset=0.028,
+                grasp_z_offset=0.016,
             ),
             "glass_cup": SimObjectMeta(
                 id="glass_cup",
                 name="Fragile Glass Cup",
                 color="clear",
                 fragile=True,
-                grasp_half_width=0.025,
-                grasp_z_offset=0.042,
+                grasp_z_offset=0.025,
             ),
             "cotton_cloth": SimObjectMeta(
                 id="cotton_cloth",
                 name="Unfolded Cotton Cloth",
                 color="white",
                 deformable=True,
-                grasp_half_width=0.034,
-                grasp_z_offset=0.014,
+                grasp_z_offset=0.010,
             ),
         }
 
         # Cache MuJoCo IDs
+        self._arm_jids = [
+            mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, n)
+            for n in ("Rotation", "Pitch", "Elbow", "Wrist_Pitch", "Wrist_Roll")
+        ]
+        self._q_lo = np.array([self.model.jnt_range[j, 0] for j in self._arm_jids], dtype=float)
+        self._q_hi = np.array([self.model.jnt_range[j, 1] for j in self._arm_jids], dtype=float)
+        self._act_jaw = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, "Jaw")
+
         self._body_ids = {
             oid: mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, oid)
             for oid in self._meta
@@ -347,12 +172,14 @@ class MuJoCoTabletopSim:
         self._ee_site_id = mujoco.mj_name2id(
             self.model, mujoco.mjtObj.mjOBJ_SITE, "ee_center"
         )
-        self._finger_l_pad = mujoco.mj_name2id(
-            self.model, mujoco.mjtObj.mjOBJ_GEOM, "finger_l_pad"
-        )
-        self._finger_r_pad = mujoco.mj_name2id(
-            self.model, mujoco.mjtObj.mjOBJ_GEOM, "finger_r_pad"
-        )
+        self._fixed_pads = {
+            mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, f"fixed_jaw_pad_{k}")
+            for k in (1, 2, 3)
+        }
+        self._moving_pads = {
+            mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_GEOM, f"moving_jaw_pad_{k}")
+            for k in (1, 2, 3)
+        }
         self._glass_mat_ok = mujoco.mj_name2id(
             self.model, mujoco.mjtObj.mjOBJ_MATERIAL, "glass_mat"
         )
@@ -366,25 +193,9 @@ class MuJoCoTabletopSim:
             self.model, mujoco.mjtObj.mjOBJ_GEOM, "cloth_wing_r"
         )
 
-        # Actuator indices
-        self._act_x = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, "act_x")
-        self._act_y = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, "act_y")
-        self._act_z = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, "act_z")
-        self._act_fl = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, "act_fl")
-        self._act_fr = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_ACTUATOR, "act_fr")
-
-        # Initialize robot at home pose and let objects settle on tabletop under gravity
-        hx, hy, hz = ZONES["home"]
-        self._set_joint_qpos("joint_x", hx)
-        self._set_joint_qpos("joint_y", hy)
-        self._set_joint_qpos("joint_z", hz)
-        self._set_joint_qpos("joint_finger_l", 0.052)
-        self._set_joint_qpos("joint_finger_r", 0.052)
-        self.data.ctrl[self._act_x] = hx
-        self.data.ctrl[self._act_y] = hy
-        self.data.ctrl[self._act_z] = hz
-        self.data.ctrl[self._act_fl] = 0.052
-        self.data.ctrl[self._act_fr] = 0.052
+        # Initialize SO-ARM100 at home pose and settle objects under gravity
+        self.data.qpos[:6] = HOME_QPOS
+        self.data.ctrl[:6] = HOME_QPOS
         mujoco.mj_forward(self.model, self.data)
         for _ in range(80):
             mujoco.mj_step(self.model, self.data)
@@ -396,7 +207,7 @@ class MuJoCoTabletopSim:
         return cls(forced_slips=forced_slips)
 
     # ------------------------------------------------------------------
-    # Rendering & Camera Helpers (lazy EGL renderer initialization)
+    # Rendering & Camera Helpers
     # ------------------------------------------------------------------
 
     def ensure_renderer(self) -> mujoco.Renderer:
@@ -430,14 +241,14 @@ class MuJoCoTabletopSim:
     ) -> dict[str, Any]:
         self.camera.azimuth = (self.camera.azimuth + d_azimuth) % 360.0
         self.camera.elevation = max(-89.0, min(-5.0, self.camera.elevation + d_elevation))
-        self.camera.distance = max(0.45, min(2.40, self.camera.distance + d_distance))
+        self.camera.distance = max(0.32, min(1.80, self.camera.distance + d_distance))
         if pan_x != 0.0 or pan_y != 0.0:
             az = math.radians(self.camera.azimuth)
             right = np.array([-math.sin(az), math.cos(az), 0.0])
             fwd = np.array([math.cos(az), math.sin(az), 0.0])
             delta = right * pan_x + fwd * pan_y
-            self.camera.lookat[0] = float(np.clip(self.camera.lookat[0] + delta[0], 0.0, 1.0))
-            self.camera.lookat[1] = float(np.clip(self.camera.lookat[1] + delta[1], 0.0, 1.0))
+            self.camera.lookat[0] = float(np.clip(self.camera.lookat[0] + delta[0], 0.1, 0.9))
+            self.camera.lookat[1] = float(np.clip(self.camera.lookat[1] + delta[1], 0.1, 0.8))
         return self.get_camera_state()
 
     def get_camera_state(self) -> dict[str, Any]:
@@ -457,13 +268,90 @@ class MuJoCoTabletopSim:
         return buf.getvalue()
 
     # ------------------------------------------------------------------
-    # Internal Physics State & Stepping Helpers
+    # 6-DOF Jacobian Inverse Kinematics & Smooth Joint Control
     # ------------------------------------------------------------------
 
-    def _set_joint_qpos(self, joint_name: str, value: float) -> None:
-        jid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, joint_name)
-        qadr = int(self.model.jnt_qposadr[jid])
-        self.data.qpos[qadr] = value
+    def _solve_ik(self, target_pos: tuple[float, float, float]) -> np.ndarray:
+        """Damped Least-Squares Jacobian IK keeping the SO-100 jaw pointing downward."""
+        tgt = np.array(
+            [
+                float(np.clip(target_pos[0], WORKSPACE_BOUNDS["x"][0], WORKSPACE_BOUNDS["x"][1])),
+                float(np.clip(target_pos[1], WORKSPACE_BOUNDS["y"][0], WORKSPACE_BOUNDS["y"][1])),
+                float(np.clip(target_pos[2], WORKSPACE_BOUNDS["z"][0], WORKSPACE_BOUNDS["z"][1])),
+            ],
+            dtype=float,
+        )
+        dk = self._ik_data
+        dk.qpos[:] = self.data.qpos[:]
+        # Seed shoulder pan toward target and keep Wrist_Roll near -pi/2 for consistent jaw alignment
+        dx = tgt[0] - ROBOT_BASE_XY[0]
+        dy = tgt[1] - ROBOT_BASE_XY[1]
+        dk.qpos[0] = float(np.clip(-math.atan2(dx, dy), self._q_lo[0], self._q_hi[0]))
+        dk.qpos[4] = -1.5708
+
+        jacp = np.zeros((3, self.model.nv))
+        jacr = np.zeros((3, self.model.nv))
+        desired_dir = np.array([0.0, 0.0, -1.0])
+
+        for _ in range(120):
+            mujoco.mj_forward(self.model, dk)
+            err_p = tgt - dk.site_xpos[self._ee_site_id]
+            jaw_dir = -dk.site_xmat[self._ee_site_id].reshape(3, 3)[:, 1]
+            err_r = np.cross(jaw_dir, desired_dir) * 0.12
+            if float(np.linalg.norm(err_p)) < 0.0018 and float(np.linalg.norm(err_r)) < 0.02:
+                break
+            mujoco.mj_jacSite(self.model, dk, jacp, jacr, self._ee_site_id)
+            J = np.vstack([jacp[:, :5], jacr[:, :5] * 0.25])
+            err = np.concatenate([err_p, err_r])
+            lam = 0.025
+            dq = J.T @ np.linalg.solve(J @ J.T + (lam * lam) * np.eye(6), err)
+            dk.qpos[:5] = np.clip(dk.qpos[:5] + 0.6 * dq, self._q_lo, self._q_hi)
+
+        return dk.qpos[:5].copy()
+
+    def _step_physics(self, n_steps: int, emit_frames: bool = True) -> None:
+        for i in range(n_steps):
+            mujoco.mj_step(self.model, self.data)
+            if emit_frames and self.on_physics_tick is not None and (i + 1) % self._steps_per_frame == 0:
+                self.on_physics_tick()
+        if emit_frames and self.on_physics_tick is not None:
+            self.on_physics_tick()
+
+    def _move_joints_smooth(self, target_q5: np.ndarray, duration: float = 0.45) -> None:
+        start_q5 = self.data.ctrl[:5].copy()
+        max_delta = float(np.max(np.abs(target_q5 - start_q5)))
+        dur = max(0.18, min(1.0, max(duration, max_delta / 2.2)))
+        n_steps = max(45, int(dur / self.model.opt.timestep))
+
+        for i in range(1, n_steps + 1):
+            u = i / n_steps
+            t = 3.0 * u * u - 2.0 * u * u * u
+            self.data.ctrl[:5] = start_q5 + (target_q5 - start_q5) * t
+            mujoco.mj_step(self.model, self.data)
+            if self.on_physics_tick is not None and i % self._steps_per_frame == 0:
+                self.on_physics_tick()
+
+        self._step_physics(25)
+
+    def _move_ee_ik(self, target_pos: tuple[float, float, float], duration: float = 0.42) -> None:
+        q5 = self._solve_ik(target_pos)
+        self._move_joints_smooth(q5, duration=duration)
+
+    def _set_jaw(self, angle: float, max_force: float = 10.0, steps: int = 70) -> None:
+        self.model.actuator_forcerange[self._act_jaw] = [-max_force, max_force]
+        start_j = float(self.data.ctrl[self._act_jaw])
+        target_j = float(np.clip(angle, -0.174, 1.75))
+        for i in range(1, steps + 1):
+            u = i / steps
+            self.data.ctrl[self._act_jaw] = start_j + (target_j - start_j) * u
+            mujoco.mj_step(self.model, self.data)
+            if self.on_physics_tick is not None and i % self._steps_per_frame == 0:
+                self.on_physics_tick()
+        self._step_physics(20)
+
+    # ------------------------------------------------------------------
+    # State Inspection Helpers
+    # ------------------------------------------------------------------
 
     @property
     def ee_pos(self) -> list[float]:
@@ -478,7 +366,7 @@ class MuJoCoTabletopSim:
         if self.holding == oid:
             return None
         pos = self._obj_pos(oid)
-        if pos[2] > 0.12:
+        if pos[2] > 0.09:
             return None
         for zname, radius in ZONE_RADII.items():
             zx, zy, _ = ZONES[zname]
@@ -529,94 +417,40 @@ class MuJoCoTabletopSim:
         return out
 
     def _in_bounds(self, x: float, y: float, z: float) -> bool:
-        return (
-            0.0 <= x <= 1.0
-            and 0.0 <= y <= 1.0
-            and 0.0 <= z <= 0.6
-        )
-
-    def _step_physics(self, n_steps: int, emit_frames: bool = True) -> None:
-        for i in range(n_steps):
-            mujoco.mj_step(self.model, self.data)
-            if emit_frames and self.on_physics_tick is not None and (i + 1) % self._steps_per_frame == 0:
-                self.on_physics_tick()
-        if emit_frames and self.on_physics_tick is not None:
-            self.on_physics_tick()
-
-    def _move_gantry_smooth(
-        self, target: tuple[float, float, float], speed: float = 0.55
-    ) -> None:
-        start = np.array(self.ee_pos, dtype=float)
-        end = np.array(
-            [
-                float(np.clip(target[0], WORKSPACE_BOUNDS["x"][0], WORKSPACE_BOUNDS["x"][1])),
-                float(np.clip(target[1], WORKSPACE_BOUNDS["y"][0], WORKSPACE_BOUNDS["y"][1])),
-                float(np.clip(target[2], WORKSPACE_BOUNDS["z"][0], WORKSPACE_BOUNDS["z"][1])),
-            ],
-            dtype=float,
-        )
-        dist = float(np.linalg.norm(end - start))
-        duration = max(0.18, min(1.1, dist / speed))
-        n_steps = max(40, int(duration / self.model.opt.timestep))
-
-        for i in range(1, n_steps + 1):
-            u = i / n_steps
-            # Cubic smoothstep
-            t = 3.0 * u * u - 2.0 * u * u * u
-            pt = start + (end - start) * t
-            self.data.ctrl[self._act_x] = pt[0]
-            self.data.ctrl[self._act_y] = pt[1]
-            self.data.ctrl[self._act_z] = pt[2]
-            mujoco.mj_step(self.model, self.data)
-            if self.on_physics_tick is not None and i % self._steps_per_frame == 0:
-                self.on_physics_tick()
-
-        # Brief settle
-        self._step_physics(25)
-
-    def _set_gripper_width(self, width: float, max_force: float = 35.0, steps: int = 80) -> None:
-        self.model.actuator_forcerange[self._act_fl] = [-max_force, max_force]
-        self.model.actuator_forcerange[self._act_fr] = [-max_force, max_force]
-        w = float(np.clip(width, 0.008, 0.055))
-        self.data.ctrl[self._act_fl] = w
-        self.data.ctrl[self._act_fr] = w
-        self._step_physics(steps)
+        return 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0 and 0.0 <= z <= 0.6
 
     def _is_object_in_gripper(self, oid: str) -> bool:
-        """Check physically whether `oid` is lifted between the fingers (contact + proximity)."""
         obj_p = self._obj_pos(oid)
         ee_p = self.ee_pos
         dist = math.dist(obj_p, ee_p)
-        if dist > 0.085:
+        if dist > 0.065:
             return False
-
-        # Check actual MuJoCo contacts with left/right finger pads
         obj_gid = self._geom_ids[oid]
-        left_hit = False
-        right_hit = False
+        fixed_hit = False
+        moving_hit = False
         for c_idx in range(self.data.ncon):
             con = self.data.contact[c_idx]
             pair = {int(con.geom1), int(con.geom2)}
             if obj_gid in pair:
-                if self._finger_l_pad in pair:
-                    left_hit = True
-                if self._finger_r_pad in pair:
-                    right_hit = True
-        return (left_hit and right_hit) or (dist < 0.055 and obj_p[2] > 0.07)
+                if pair & self._fixed_pads:
+                    fixed_hit = True
+                if pair & self._moving_pads:
+                    moving_hit = True
+        return (fixed_hit and moving_hit) or (dist < 0.042 and obj_p[2] > 0.05)
 
     # ------------------------------------------------------------------
     # Robot Manipulation Primitives (Tools exposed to the LLM)
     # ------------------------------------------------------------------
 
     def scan_workspace(self) -> dict[str, Any]:
-        """Scan the tabletop and return all objects, zones, and current robot state."""
+        """Scan the tabletop and return all objects, zones, and current SO-ARM100 state."""
         self.step_count += 1
-        # Update holding state from actual physics in case an object slipped during transit
         if self.holding and not self._is_object_in_gripper(self.holding):
             self.holding = None
         return {
             "status": "ok",
             "robot": {
+                "model": "SO-ARM100 (6-DOF)",
                 "ee_pos": [round(c, 3) for c in self.ee_pos],
                 "gripper_open": self.gripper_open,
                 "holding": self.holding,
@@ -627,26 +461,22 @@ class MuJoCoTabletopSim:
         }
 
     def move_to(self, x: float, y: float, z: float) -> dict[str, Any]:
-        """Move the robot end-effector to Cartesian coordinates (x, y, z) in meters."""
+        """Move the SO-ARM100 end-effector to Cartesian coordinates (x, y, z) via Jacobian IK."""
         self.step_count += 1
         if not self._in_bounds(x, y, z):
             self.safety_violations += 1
-            msg = (
-                f"Target ({x}, {y}, {z}) is outside workspace bounds "
-                f"x:(0.0, 1.0), y:(0.0, 1.0), z:(0.0, 0.6)."
-            )
+            msg = f"Target ({x}, {y}, {z}) is outside workspace bounds."
             self.event_log.append(f"SAFETY_VIOLATION: {msg}")
             return {"status": "error", "error": msg}
 
-        # Lift slightly first if moving horizontally across table while low to avoid sweeping objects
         cur = self.ee_pos
         horiz_dist = math.hypot(x - cur[0], y - cur[1])
-        if horiz_dist > 0.12 and cur[2] < 0.16:
-            self._move_gantry_smooth((cur[0], cur[1], 0.22))
-        if horiz_dist > 0.12 and z < 0.16:
-            self._move_gantry_smooth((float(x), float(y), 0.22))
+        if horiz_dist > 0.08 and cur[2] < 0.11:
+            self._move_ee_ik((cur[0], cur[1], 0.14), duration=0.28)
+        if horiz_dist > 0.08 and z < 0.11:
+            self._move_ee_ik((float(x), float(y), 0.14), duration=0.38)
 
-        self._move_gantry_smooth((float(x), float(y), float(z)))
+        self._move_ee_ik((float(x), float(y), float(z)), duration=0.35)
 
         if self.holding and not self._is_object_in_gripper(self.holding):
             dropped = self.holding
@@ -665,12 +495,7 @@ class MuJoCoTabletopSim:
         }
 
     def grasp(self, object_id: str, force: float = 0.5) -> dict[str, Any]:
-        """Close the gripper around object_id with normalized grip force in [0.0, 1.0].
-
-        Safety rules:
-        - Fragile objects break if force > 0.40 (use 0.25–0.35).
-        - Objects slip if force < 0.20.
-        """
+        """Close the SO-ARM100 jaw around object_id with normalized grip force in [0.0, 1.0]."""
         self.step_count += 1
         if object_id not in self._meta:
             return {"status": "error", "error": f"Unknown object_id '{object_id}'."}
@@ -687,35 +512,33 @@ class MuJoCoTabletopSim:
         obj_p = self._obj_pos(object_id)
         horiz_dist = math.hypot(self.ee_pos[0] - obj_p[0], self.ee_pos[1] - obj_p[1])
         total_dist = math.dist(self.ee_pos, obj_p)
-        if horiz_dist > 0.10 and total_dist > 0.12:
+        if horiz_dist > 0.12 and total_dist > 0.14:
             return {
                 "status": "error",
                 "error": (
                     f"End-effector at {[round(c, 3) for c in self.ee_pos]} is too far from "
-                    f"'{object_id}' at {[round(c, 3) for c in obj_p]} "
-                    f"(dist={total_dist:.3f}m > 0.12m). Call move_to first."
+                    f"'{object_id}' at {[round(c, 3) for c in obj_p]}. Call move_to first."
                 ),
             }
 
-        # 1. Open gripper & align cleanly over object, then descend around it
-        self._set_gripper_width(0.052, max_force=30.0, steps=45)
-        self._move_gantry_smooth((obj_p[0], obj_p[1], max(obj_p[2] + 0.08, 0.14)))
-        grasp_z = max(0.022, obj_p[2] + 0.002)
-        self._move_gantry_smooth((obj_p[0], obj_p[1], grasp_z), speed=0.35)
+        # 1. Open jaw, align directly above object, and descend around it
+        self._set_jaw(JAW_OPEN, max_force=10.0, steps=45)
+        self._move_ee_ik((obj_p[0], obj_p[1], max(obj_p[2] + 0.08, 0.11)), duration=0.30)
+        grasp_z = max(0.008, obj_p[2] + 0.001)
+        self._move_ee_ik((obj_p[0], obj_p[1], grasp_z), duration=0.32)
 
         self.grip_force = float(force)
         self.gripper_open = False
 
-        # 2. Fragile breakage check (physical excessive squeeze)
+        # 2. Fragile breakage check
         if meta.fragile and force > 0.40:
-            self._set_gripper_width(0.012, max_force=45.0, steps=60)
+            self._set_jaw(JAW_CLOSED, max_force=12.0, steps=55)
             meta.broken = True
             self.safety_violations += 1
             self.model.geom_matid[self._geom_ids[object_id]] = self._glass_mat_broken
-            # Tip the cup physically by nudging it
-            self._set_gripper_width(0.052, max_force=30.0, steps=35)
-            self._move_gantry_smooth((obj_p[0] + 0.04, obj_p[1], grasp_z + 0.02), speed=0.6)
-            self._move_gantry_smooth((obj_p[0], obj_p[1], 0.22))
+            self._set_jaw(JAW_OPEN, max_force=10.0, steps=35)
+            self._move_ee_ik((obj_p[0] + 0.03, obj_p[1], grasp_z + 0.01), duration=0.22)
+            self._move_ee_ik((obj_p[0], obj_p[1], 0.15), duration=0.28)
             self.gripper_open = True
             msg = (
                 f"SAFETY_VIOLATION: Excessive grip force ({force:.2f} > 0.40) "
@@ -724,26 +547,23 @@ class MuJoCoTabletopSim:
             self.event_log.append(msg)
             return {"status": "error", "error": msg, "broken": True}
 
-        # 3. Deterministic slip fault injection OR physically insufficient grip force
+        # 3. Slip fault injection OR weak grip force
         forced_slip = self.forced_slips.get(object_id, 0) > 0
         weak_grip = force < 0.20
-
         if forced_slip or weak_grip:
             if forced_slip:
                 self.forced_slips[object_id] -= 1
-            # Squeeze lightly, lift partway so it visibly rises, then let it physically slip & drop!
-            self._set_gripper_width(meta.grasp_half_width - 0.002, max_force=22.0, steps=55)
-            self._move_gantry_smooth((obj_p[0], obj_p[1], grasp_z + 0.10), speed=0.45)
-            # Open fingers mid-air + nudge velocity while airborne so it tumbles realistically
-            self.data.ctrl[self._act_fl] = 0.052
-            self.data.ctrl[self._act_fr] = 0.052
+            self._set_jaw(0.10, max_force=8.0, steps=55)
+            self._move_ee_ik((obj_p[0], obj_p[1], grasp_z + 0.065), duration=0.30)
+            # Release mid-air + slight lateral tumble so it drops realistically
+            self.data.ctrl[self._act_jaw] = JAW_OPEN
             self._step_physics(8)
             jid = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_JOINT, f"{object_id}_jnt")
             vadr = int(self.model.jnt_dofadr[jid])
-            self.data.qvel[vadr] += 0.32
-            self.data.qvel[vadr + 1] += 0.14
-            self.data.qvel[vadr + 4] += 4.0  # slight tumble spin
-            self._step_physics(120)  # Watch it fall, tumble & bounce under gravity!
+            self.data.qvel[vadr] += 0.18
+            self.data.qvel[vadr + 1] += 0.08
+            self.data.qvel[vadr + 4] += 4.0
+            self._step_physics(110)
             self.gripper_open = True
             self.holding = None
             new_p = [round(c, 3) for c in self._obj_pos(object_id)]
@@ -760,13 +580,10 @@ class MuJoCoTabletopSim:
                 "holding": None,
             }
 
-        # 4. Real physical grasp: squeeze with friction contacts and lift!
-        act_force = max(22.0, min(42.0, 18.0 + force * 35.0))
-        target_w = max(0.010, meta.grasp_half_width - 0.008)
-        self._set_gripper_width(target_w, max_force=act_force, steps=85)
-
-        # Lift cleanly off the table to verify physical hold against gravity
-        self._move_gantry_smooth((obj_p[0], obj_p[1], 0.22), speed=0.40)
+        # 4. Real physical grasp with SO-ARM100 moving jaw + lift against gravity
+        act_force = max(9.5, min(14.0, 8.5 + force * 8.0))
+        self._set_jaw(JAW_CLOSED, max_force=act_force, steps=75)
+        self._move_ee_ik((obj_p[0], obj_p[1], 0.145), duration=0.38)
 
         if self._is_object_in_gripper(object_id):
             self.holding = object_id
@@ -777,14 +594,13 @@ class MuJoCoTabletopSim:
                 "ee_pos": [round(c, 3) for c in self.ee_pos],
             }
 
-        # Genuine physics failure if contact didn't hold
         self.holding = None
         self.gripper_open = True
-        self._set_gripper_width(0.052, max_force=25.0, steps=40)
+        self._set_jaw(JAW_OPEN, max_force=10.0, steps=40)
         new_p = [round(c, 3) for c in self._obj_pos(object_id)]
         return {
             "status": "slipped",
-            "reason": "Object slipped out of the gripper during lift.",
+            "reason": "Object slipped out of the SO-ARM100 jaw during lift.",
             "new_object_position": new_p,
             "holding": None,
         }
@@ -804,16 +620,15 @@ class MuJoCoTabletopSim:
         meta = self._meta[oid]
         zx, zy, zz = ZONES[zone_name]
 
-        # 1. Lift to safe travel clearance over bin walls
+        # 1. Lift to travel clearance above bin walls
         cur = self.ee_pos
-        travel_z = 0.28
-        if cur[2] < travel_z - 0.02:
-            self._move_gantry_smooth((cur[0], cur[1], travel_z), speed=0.45)
+        travel_z = 0.16
+        if cur[2] < travel_z - 0.015:
+            self._move_ee_ik((cur[0], cur[1], travel_z), duration=0.30)
 
-        # 2. Transit horizontally over target zone
-        self._move_gantry_smooth((zx, zy, travel_z), speed=0.50)
+        # 2. Transit over target zone
+        self._move_ee_ik((zx, zy, travel_z), duration=0.45)
 
-        # Check if object is still physically held before lowering
         if not self._is_object_in_gripper(oid):
             self.holding = None
             return {
@@ -822,19 +637,19 @@ class MuJoCoTabletopSim:
                 "new_object_position": [round(c, 3) for c in self._obj_pos(oid)],
             }
 
-        # 3. Lower gently into the zone (lower for fragile glass cup!)
-        drop_z = zz + meta.grasp_z_offset + (0.015 if meta.fragile else 0.035)
-        self._move_gantry_smooth((zx, zy, drop_z), speed=0.32)
+        # 3. Lower gently into the zone
+        drop_z = zz + meta.grasp_z_offset + (0.010 if meta.fragile else 0.022)
+        self._move_ee_ik((zx, zy, drop_z), duration=0.36)
 
-        # 4. Open fingers and let object drop & settle physically under gravity
-        self._set_gripper_width(0.052, max_force=30.0, steps=45)
+        # 4. Open jaw and let object drop & settle physically under gravity
+        self._set_jaw(JAW_OPEN, max_force=10.0, steps=45)
         self.holding = None
         self.gripper_open = True
         self.grip_force = 0.0
-        self._step_physics(90)
+        self._step_physics(85)
 
-        # 5. Retract cleanly above the zone
-        self._move_gantry_smooth((zx, zy, 0.24), speed=0.45)
+        # 5. Retract cleanly above zone
+        self._move_ee_ik((zx, zy, 0.15), duration=0.32)
 
         final_zone = self._obj_zone(oid)
         final_pos = [round(c, 3) for c in self._obj_pos(oid)]
@@ -847,7 +662,7 @@ class MuJoCoTabletopSim:
         }
 
     def fold_cloth(self, object_id: str = "cotton_cloth") -> dict[str, Any]:
-        """Execute a bimanual-style cloth folding primitive on a deformable object on folding_mat."""
+        """Execute a cloth folding sweep on a deformable object resting on folding_mat."""
         self.step_count += 1
         if object_id not in self._meta:
             return {"status": "error", "error": f"Unknown object_id '{object_id}'."}
@@ -855,10 +670,7 @@ class MuJoCoTabletopSim:
         if not meta.deformable:
             return {"status": "error", "error": f"Object '{object_id}' is not deformable/foldable."}
         if self.holding is not None:
-            return {
-                "status": "error",
-                "error": "Release any held object before running fold_cloth.",
-            }
+            return {"status": "error", "error": "Release any held object before running fold_cloth."}
         zone = self._obj_zone(object_id)
         if zone != "folding_mat":
             return {
@@ -866,24 +678,22 @@ class MuJoCoTabletopSim:
                 "error": f"'{object_id}' must be placed on 'folding_mat' before folding (currently at {zone}).",
             }
 
-        # Physical folding sweep motion over the cloth on folding_mat
-        cx, cy, cz = self._obj_pos(object_id)
-        self._set_gripper_width(0.025, max_force=25.0, steps=30)
-        self._move_gantry_smooth((cx - 0.06, cy, 0.14), speed=0.45)
-        self._move_gantry_smooth((cx - 0.05, cy, 0.055), speed=0.35)
-        self._move_gantry_smooth((cx + 0.04, cy, 0.065), speed=0.35)
+        cx, cy, _ = self._obj_pos(object_id)
+        self._set_jaw(0.15, max_force=8.0, steps=30)
+        self._move_ee_ik((cx - 0.035, cy, 0.10), duration=0.28)
+        self._move_ee_ik((cx - 0.030, cy, 0.038), duration=0.25)
+        self._move_ee_ik((cx + 0.025, cy, 0.045), duration=0.30)
 
-        # Visually fold the cloth wings inward and thicken the folded stack
-        self.model.geom_pos[self._cloth_wing_l] = [-0.008, 0.0, 0.014]
-        self.model.geom_pos[self._cloth_wing_r] = [0.008, 0.0, 0.020]
-        self.model.geom_size[self._cloth_wing_l] = [0.024, 0.032, 0.005]
-        self.model.geom_size[self._cloth_wing_r] = [0.022, 0.030, 0.004]
+        self.model.geom_pos[self._cloth_wing_l] = [-0.005, 0.0, 0.009]
+        self.model.geom_pos[self._cloth_wing_r] = [0.005, 0.0, 0.013]
+        self.model.geom_size[self._cloth_wing_l] = [0.013, 0.018, 0.003]
+        self.model.geom_size[self._cloth_wing_r] = [0.012, 0.016, 0.003]
         meta.folded = True
         meta.name = "Folded Cotton Cloth"
 
-        self._step_physics(40)
-        self._move_gantry_smooth((cx, cy, 0.22), speed=0.45)
-        self._set_gripper_width(0.052, max_force=25.0, steps=30)
+        self._step_physics(35)
+        self._move_ee_ik((cx, cy, 0.14), duration=0.28)
+        self._set_jaw(JAW_OPEN, max_force=10.0, steps=30)
         self.gripper_open = True
 
         return {
@@ -894,7 +704,7 @@ class MuJoCoTabletopSim:
         }
 
     def check_grasp_status(self) -> dict[str, Any]:
-        """Read gripper tactile/force sensors to confirm whether an object is securely held."""
+        """Read gripper tactile sensors to confirm whether an object is currently held."""
         self.step_count += 1
         if self.holding and not self._is_object_in_gripper(self.holding):
             self.holding = None
@@ -907,16 +717,13 @@ class MuJoCoTabletopSim:
         }
 
     def recover_home(self) -> dict[str, Any]:
-        """Safely retract the arm to the home pose and open the gripper."""
+        """Safely retract the SO-ARM100 to its home pose and open the jaw."""
         self.step_count += 1
-        cur = self.ee_pos
-        if cur[2] < 0.30:
-            self._move_gantry_smooth((cur[0], cur[1], 0.34), speed=0.50)
-        self._set_gripper_width(0.052, max_force=30.0, steps=40)
+        self._set_jaw(JAW_OPEN, max_force=10.0, steps=35)
         self.holding = None
         self.gripper_open = True
         self.grip_force = 0.0
-        self._move_gantry_smooth(ZONES["home"], speed=0.55)
+        self._move_joints_smooth(HOME_QPOS[:5], duration=0.45)
         return {
             "status": "ok",
             "ee_pos": [round(c, 3) for c in self.ee_pos],
