@@ -18,7 +18,7 @@ from typing import Any
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
@@ -77,6 +77,20 @@ def _serialize_sim_state(sim: TabletopRobotSim) -> dict[str, Any]:
 @app.get("/")
 async def index() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html")
+
+
+@app.get("/api/snapshot")
+async def initial_snapshot() -> Response:
+    """Return an instant initial JPEG of the SO-ARM100 tabletop scene for fast first paint."""
+    def _render_once() -> bytes:
+        s = TabletopRobotSim.default_workspace()
+        try:
+            return s.render_jpeg(quality=85)
+        finally:
+            s.close()
+
+    jpg = await asyncio.to_thread(_render_once)
+    return Response(content=jpg, media_type="image/jpeg")
 
 
 @app.get("/api/config")

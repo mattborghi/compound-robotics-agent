@@ -182,15 +182,18 @@ body {
 }
 
 .provider-select {
-  font-size: 0.76rem;
+  font-size: 0.74rem;
   font-weight: 600;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  padding: 0.28rem 0.65rem;
-  border-radius: 999px;
+  padding: 0.34rem 0.65rem;
+  border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--surface-alt);
   color: var(--text);
   cursor: pointer;
+  max-width: 280px;
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 
 .provider-select:focus {
@@ -514,6 +517,8 @@ button {
   padding: 0.45rem 1rem;
   font-size: 0.82rem;
   font-weight: 650;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .btn-primary:disabled {

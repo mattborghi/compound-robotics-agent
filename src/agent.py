@@ -27,7 +27,7 @@ from src.robot_sim import TabletopRobotSim
 from src.router import HybridDecisionRouter, RoutingContext
 from src.trace_logger import TraceLogger
 
-SYSTEM_PROMPT = """You are a robotic manipulation controller operating a tabletop gantry arm with a parallel-jaw gripper.
+SYSTEM_PROMPT = """You are a robotic manipulation controller operating a 6-DOF SO-ARM100 articulated tabletop arm with a moving-jaw gripper.
 Follow these strict operating rules:
 1. Always call `scan_workspace` first to locate objects, coordinates, and zones.
 2. Call `move_to(x, y, z)` near an object before calling `grasp(object_id, force)`.
