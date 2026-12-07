@@ -568,6 +568,14 @@ button {
   justify-content: space-between;
   gap: 0.5rem;
   margin-top: 0.55rem;
+  flex-wrap: wrap;
+}
+
+.form-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin-left: auto;
 }
 
 .checkbox-label {

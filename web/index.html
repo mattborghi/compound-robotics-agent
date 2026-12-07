@@ -17,8 +17,6 @@
       </div>
     </div>
     <div class="topbar-right">
-      <label for="provider-select" class="visually-hidden">Inference provider</label>
-      <select id="provider-select" class="provider-select" aria-label="Inference provider"></select>
       <span class="pill pill-status" id="conn-badge">Connecting…</span>
     </div>
   </header>
@@ -98,7 +96,11 @@
               <input type="checkbox" id="inject-slip-checkbox" />
               <span>Inject grasp slip fault</span>
             </label>
-            <button type="submit" class="btn-primary" id="run-btn">Run Task</button>
+            <div class="form-actions">
+              <label for="provider-select" class="visually-hidden">Model / provider</label>
+              <select id="provider-select" class="provider-select" aria-label="Model / provider"></select>
+              <button type="submit" class="btn-primary" id="run-btn">Run Task</button>
+            </div>
           </div>
         </form>
       </section>
