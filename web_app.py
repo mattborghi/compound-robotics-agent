@@ -1,4 +1,4 @@
-"""Interactive 3D MuJoCo Web UI for Compound Robotics Agent.
+"""Interactive 3D MuJoCo Web UI for Compound Robotics Agent (Real MuJoCo Physics).
 
 Run with:
     uv run python web_app.py
@@ -10,7 +10,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import threading
+import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -22,8 +23,7 @@ from fastapi.staticfiles import StaticFiles
 import uvicorn
 
 from src.agent import EpisodeResult, MonolithicRobotAgent, StepMetric, estimate_cost_usd
-from src.mujoco_viz import CAMERA_PRESETS, MuJoCoTabletopVisualizer
-from src.robot_sim import TabletopRobotSim
+from src.robot_sim import CAMERA_PRESETS, TabletopRobotSim
 from src.scenarios import SCENARIOS
 
 load_dotenv()
@@ -58,7 +58,7 @@ CUSTOM_SUGGESTIONS: list[dict[str, str]] = [
     },
 ]
 
-app = FastAPI(title="Compound Robotics Agent — MuJoCo 3D Studio")
+app = FastAPI(title="Compound Robotics Agent — MuJoCo 3D Physics Studio")
 app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="static")
 
 
@@ -81,7 +81,7 @@ async def index() -> FileResponse:
 @app.get("/api/config")
 async def get_config() -> dict[str, Any]:
     return {
-        "phase": "Phase 0 — Monolithic Cloud Baseline",
+        "phase": "Phase 0 — Monolithic Cloud (Real MuJoCo Physics)",
         "branch": "phase-0-monolithic-baseline",
         "model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip(),
         "camera_presets": list(CAMERA_PRESETS.keys()),
@@ -103,12 +103,12 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     await ws.accept()
     loop = asyncio.get_running_loop()
 
-    # Dedicated single-thread executor so MuJoCo's EGL OpenGL context always stays on one OS thread.
+    # Dedicated single-thread executor so MuJoCo's EGL OpenGL context always lives on one OS thread.
     gl_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mujoco-egl")
-    viz: MuJoCoTabletopVisualizer | None = None
-    sim = TabletopRobotSim.default_workspace()
+    sim: TabletopRobotSim = TabletopRobotSim.default_workspace()
     task_running = False
     ws_lock = asyncio.Lock()
+    camera_state: dict[str, Any] = sim.get_camera_state()
 
     async def send_json(payload: dict[str, Any]) -> None:
         async with ws_lock:
@@ -118,39 +118,34 @@ async def websocket_endpoint(ws: WebSocket) -> None:
         async with ws_lock:
             await ws.send_bytes(jpeg_bytes)
 
-    def _init_viz() -> bytes:
-        nonlocal viz
-        viz = MuJoCoTabletopVisualizer(width=860, height=540)
-        return viz.sync_immediate(sim)
+    def _apply_saved_camera(target_sim: TabletopRobotSim) -> None:
+        target_sim.camera.azimuth = camera_state["azimuth"]
+        target_sim.camera.elevation = camera_state["elevation"]
+        target_sim.camera.distance = camera_state["distance"]
+        target_sim.camera.lookat[:] = camera_state["lookat"]
 
-    def _render_sync(current_sim: TabletopRobotSim) -> bytes:
-        assert viz is not None
-        return viz.sync_immediate(current_sim)
+    def _render_sim(target_sim: TabletopRobotSim, quality: int = 80) -> bytes:
+        return target_sim.render_jpeg(quality=quality)
 
-    def _render_camera(msg: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
-        assert viz is not None
+    def _close_sim(target_sim: TabletopRobotSim) -> None:
+        target_sim.close()
+
+    def _handle_camera(msg: dict[str, Any]) -> tuple[bytes, dict[str, Any]]:
+        nonlocal camera_state
         if msg["type"] == "camera_preset":
-            cam = viz.set_preset(str(msg.get("preset", "isometric")))
+            camera_state = sim.set_camera_preset(str(msg.get("preset", "isometric")))
         else:
-            cam = viz.update_camera(
+            camera_state = sim.update_camera(
                 d_azimuth=float(msg.get("d_azimuth", 0.0)),
                 d_elevation=float(msg.get("d_elevation", 0.0)),
                 d_distance=float(msg.get("d_distance", 0.0)),
                 pan_x=float(msg.get("pan_x", 0.0)),
                 pan_y=float(msg.get("pan_y", 0.0)),
             )
-        return viz.render_jpeg(quality=78), cam
-
-    def _animate_frames(current_sim: TabletopRobotSim, n_frames: int = 12) -> list[bytes]:
-        assert viz is not None
-        return list(viz.animate_to(current_sim, frames=n_frames))
-
-    def _close_viz() -> None:
-        if viz is not None:
-            viz.close()
+        return sim.render_jpeg(quality=78), camera_state
 
     try:
-        initial_jpg = await loop.run_in_executor(gl_executor, _init_viz)
+        initial_jpg = await loop.run_in_executor(gl_executor, _render_sim, sim)
         await send_frame(initial_jpg)
         await send_json({"type": "state", "sim": _serialize_sim_state(sim)})
 
@@ -160,7 +155,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
             msg_type = msg.get("type")
 
             if msg_type in ("camera", "camera_preset"):
-                jpg, cam = await loop.run_in_executor(gl_executor, _render_camera, msg)
+                jpg, cam = await loop.run_in_executor(gl_executor, _handle_camera, msg)
                 await send_frame(jpg)
                 await send_json({"type": "camera_state", "camera": cam})
 
@@ -168,8 +163,11 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                 if task_running:
                     await send_json({"type": "error", "message": "Wait for the active task to finish."})
                     continue
+                old_sim = sim
                 sim = TabletopRobotSim.default_workspace()
-                jpg = await loop.run_in_executor(gl_executor, _render_sync, sim)
+                _apply_saved_camera(sim)
+                await loop.run_in_executor(gl_executor, _close_sim, old_sim)
+                jpg = await loop.run_in_executor(gl_executor, _render_sim, sim)
                 await send_frame(jpg)
                 await send_json({"type": "reset_done", "sim": _serialize_sim_state(sim)})
 
@@ -182,6 +180,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                 custom_goal = (msg.get("goal") or "").strip()
                 inject_slip = bool(msg.get("inject_slip", False))
 
+                old_sim = sim
                 if scenario_id and scenario_id in SCENARIOS:
                     scenario = SCENARIOS[scenario_id]
                     sim = scenario.make_sim()
@@ -200,8 +199,11 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                     run_id = "custom_web"
                     run_title = "Custom Prompt"
 
+                _apply_saved_camera(sim)
+                await loop.run_in_executor(gl_executor, _close_sim, old_sim)
+
                 task_running = True
-                jpg = await loop.run_in_executor(gl_executor, _render_sync, sim)
+                jpg = await loop.run_in_executor(gl_executor, _render_sim, sim)
                 await send_frame(jpg)
                 await send_json(
                     {
@@ -213,7 +215,6 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                     }
                 )
 
-                # Launch agent in background task so WebSocket stays responsive to camera orbit!
                 async def _execute_agent(
                     active_sim: TabletopRobotSim,
                     active_goal: str,
@@ -225,6 +226,21 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                     cum_out = 0
                     cum_lat = 0.0
                     cum_calls = 0
+                    last_frame_ts = 0.0
+
+                    # Stream live real-time MuJoCo physics frames directly from mj_step!
+                    def _on_physics_tick() -> None:
+                        nonlocal last_frame_ts
+                        now = time.perf_counter()
+                        # Pace frames at ~30 FPS so real-time physics looks natural to the eye
+                        dt = now - last_frame_ts
+                        if dt < 0.028:
+                            time.sleep(0.028 - dt)
+                        last_frame_ts = time.perf_counter()
+                        frame_jpg = gl_executor.submit(_render_sim, active_sim, 78).result()
+                        asyncio.run_coroutine_threadsafe(send_frame(frame_jpg), loop).result()
+
+                    active_sim.on_physics_tick = _on_physics_tick
 
                     def _on_step(step: StepMetric, final_text: str | None) -> None:
                         nonlocal cum_in, cum_out, cum_lat, cum_calls
@@ -233,13 +249,10 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                         cum_out += step.output_tokens
                         cum_lat += step.latency_ms
 
-                        # Render animated transition frames on the dedicated EGL thread (thread-safe)
-                        frames = gl_executor.submit(_animate_frames, active_sim, 12).result()
+                        frame_jpg = gl_executor.submit(_render_sim, active_sim, 82).result()
 
                         async def _push_step() -> None:
-                            for frame in frames:
-                                await send_frame(frame)
-                                await asyncio.sleep(0.025)
+                            await send_frame(frame_jpg)
                             model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
                             est_cost = estimate_cost_usd(model_name, cum_in, cum_out)
                             await send_json(
@@ -297,8 +310,10 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                             }
                         )
                     except Exception as exc:
+                        traceback.print_exc()
                         await send_json({"type": "error", "message": str(exc)})
                     finally:
+                        active_sim.on_physics_tick = None
                         task_running = False
 
                 asyncio.create_task(_execute_agent(sim, goal, run_id, verify_fn))
@@ -306,14 +321,14 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     except WebSocketDisconnect:
         pass
     finally:
-        await loop.run_in_executor(gl_executor, _close_viz)
+        await loop.run_in_executor(gl_executor, _close_sim, sim)
         gl_executor.shutdown(wait=False)
 
 
 def main() -> None:
     host = os.getenv("WEB_HOST", "127.0.0.1")
     port = int(os.getenv("WEB_PORT", "8000"))
-    print(f"Starting Compound Robotics Agent 3D MuJoCo Studio at http://{host}:{port}")
+    print(f"Starting Compound Robotics Agent 3D MuJoCo Physics Studio at http://{host}:{port}")
     uvicorn.run(app, host=host, port=port, log_level="info")
 
 
