@@ -181,6 +181,23 @@ body {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+.provider-select {
+  font-size: 0.76rem;
+  font-weight: 600;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  padding: 0.28rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.provider-select:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .pill-status.connected {
   color: var(--ok);
   border-color: var(--ok);

@@ -2,7 +2,7 @@
   const frameImg = document.getElementById("mujoco-frame");
   const stage = document.getElementById("viewport-stage");
   const connBadge = document.getElementById("conn-badge");
-  const modelBadge = document.getElementById("model-badge");
+  const providerSelect = document.getElementById("provider-select");
   const phaseLabel = document.getElementById("phase-label");
   const runningBanner = document.getElementById("running-banner");
   const runningLabel = document.getElementById("running-label");
@@ -170,9 +170,10 @@
               return `<div class="trace-call"><span class="trace-fn">${escapeHtml(tc.name)}</span>(${escapeHtml(JSON.stringify(tc.args))}) <span class="trace-status ${escapeHtml(status)}">[${escapeHtml(status)}]</span></div>`;
             })
             .join("");
+          const locality = msg.is_local ? "LOCAL" : "CLOUD";
           appendTraceItem(`
             <div class="trace-item-head">
-              <span>Turn ${String(msg.turn).padStart(2, "0")} · ${escapeHtml(msg.model)}</span>
+              <span>Turn ${String(msg.turn).padStart(2, "0")} · [${locality}] ${escapeHtml(msg.model)}</span>
               <span>${Math.round(msg.latency_ms)}ms · ${msg.input_tokens}in/${msg.output_tokens}out</span>
             </div>
             ${callsHtml}
@@ -334,6 +335,7 @@
       scenario_id: selectedScenarioId,
       goal,
       inject_slip: injectSlipCheckbox.checked,
+      provider: providerSelect ? providerSelect.value : "gemini",
     });
   });
 
@@ -349,7 +351,17 @@
     const res = await fetch("/api/config");
     const cfg = await res.json();
     phaseLabel.textContent = cfg.phase;
-    modelBadge.textContent = cfg.model;
+
+    if (providerSelect && Array.isArray(cfg.providers)) {
+      providerSelect.innerHTML = "";
+      for (const p of cfg.providers) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.label;
+        if (p.id === cfg.default_provider) opt.selected = true;
+        providerSelect.appendChild(opt);
+      }
+    }
 
     benchmarkChips.innerHTML = "";
     for (const s of cfg.benchmark_scenarios) {

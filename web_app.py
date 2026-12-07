@@ -22,7 +22,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
-from src.agent import EpisodeResult, MonolithicRobotAgent, StepMetric, estimate_cost_usd
+from src.agent import EpisodeResult, GatewayRobotAgent, StepMetric
+from src.gateway import estimate_cost_usd, get_provider_config, list_available_providers
 from src.robot_sim import CAMERA_PRESETS, TabletopRobotSim
 from src.scenarios import SCENARIOS
 
@@ -80,9 +81,12 @@ async def index() -> FileResponse:
 
 @app.get("/api/config")
 async def get_config() -> dict[str, Any]:
+    default_provider = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
     return {
-        "phase": "Phase 0 — Monolithic Cloud (Real MuJoCo Physics)",
-        "branch": "phase-0-monolithic-baseline",
+        "phase": "Phase 1 — Vendor-Agnostic Gateway + Golden Evals (Real MuJoCo Physics)",
+        "branch": "phase-1-gateway-and-evals",
+        "default_provider": default_provider,
+        "providers": list_available_providers(),
         "model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip(),
         "camera_presets": list(CAMERA_PRESETS.keys()),
         "benchmark_scenarios": [
@@ -179,6 +183,8 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                 scenario_id = msg.get("scenario_id")
                 custom_goal = (msg.get("goal") or "").strip()
                 inject_slip = bool(msg.get("inject_slip", False))
+                provider_id = (msg.get("provider") or os.getenv("LLM_PROVIDER", "gemini")).strip().lower()
+                provider_cfg = get_provider_config(provider=provider_id)
 
                 old_sim = sim
                 if scenario_id and scenario_id in SCENARIOS:
@@ -253,12 +259,15 @@ async def websocket_endpoint(ws: WebSocket) -> None:
 
                         async def _push_step() -> None:
                             await send_frame(frame_jpg)
-                            model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
-                            est_cost = estimate_cost_usd(model_name, cum_in, cum_out)
+                            est_cost = estimate_cost_usd(
+                                step.model, cum_in, cum_out, is_local=step.is_local
+                            )
                             await send_json(
                                 {
                                     "type": "step",
-                                    "model": model_name,
+                                    "provider": step.provider,
+                                    "model": step.model,
+                                    "is_local": step.is_local,
                                     "turn": step.turn,
                                     "latency_ms": round(step.latency_ms, 1),
                                     "input_tokens": step.input_tokens,
@@ -279,7 +288,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                         asyncio.run_coroutine_threadsafe(_push_step(), loop).result()
 
                     def _run_blocking() -> EpisodeResult:
-                        agent = MonolithicRobotAgent()
+                        agent = GatewayRobotAgent(config=provider_cfg)
                         return agent.run(
                             sim=active_sim,
                             goal=active_goal,
