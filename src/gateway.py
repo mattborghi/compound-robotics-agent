@@ -14,8 +14,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-import httpx
-from openai import OpenAI, RateLimitError
+from openai import DefaultHttpxClient, OpenAI, RateLimitError
 
 # Published list pricing per 1M tokens (USD) for unit-economics comparison.
 # Local Ollama / self-hosted models have $0.00 marginal API cost.
@@ -143,7 +142,7 @@ class AIGateway:
 
     def __init__(self, config: ProviderConfig) -> None:
         self.config = config
-        http_client = httpx.Client(trust_env=False, timeout=120.0) if config.is_local else None
+        http_client = DefaultHttpxClient(trust_env=False, timeout=120.0) if config.is_local else None
         self.client = OpenAI(
             base_url=config.base_url,
             api_key=config.api_key,
@@ -227,8 +226,17 @@ class AIGateway:
                 }
             )
 
-        raw_msg: dict[str, Any] = {"role": "assistant", "content": content}
-        if raw_tc_dicts:
+        # Preserve provider-specific extensions (e.g. Gemini 3.x `extra_content.google.thought_signature`)
+        # when replaying assistant messages back to the API.
+        dumped = msg.model_dump(exclude_none=True)
+        raw_msg: dict[str, Any] = {"role": "assistant"}
+        if dumped.get("content"):
+            raw_msg["content"] = dumped["content"]
+        elif not dumped.get("tool_calls"):
+            raw_msg["content"] = ""
+        if dumped.get("tool_calls"):
+            raw_msg["tool_calls"] = dumped["tool_calls"]
+        elif raw_tc_dicts:
             raw_msg["tool_calls"] = raw_tc_dicts
 
         return GatewayResponse(
