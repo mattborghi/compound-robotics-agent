@@ -40,7 +40,7 @@ Each phase lives on its own branch so you can check out any stage, run the exact
 | :--- | :--- | :--- | :--- |
 | **Phase 0** | `phase-0-monolithic-baseline` | Tabletop robot simulator + single cloud LLM (`google-genai` SDK) + baseline latency/cost telemetry | Done |
 | **Phase 1** | `phase-1-gateway-and-evals` | Decoupled OpenAI-compatible gateway + structured trace logging + automated golden eval suite | Done |
-| **Phase 2** | `phase-2-router-and-local-slm` | Lightweight router + local `qwen2.5:7b` (Ollama) with constrained JSON decoding + cloud escalation fallback | Planned |
+| **Phase 2** | `phase-2-router-and-local-slm` | Lightweight router + local `qwen2.5:7b` (Ollama) with deterministic safety guardrails + cloud escalation fallback | Done |
 | **Phase 3** | `phase-3-lora-distillation` | Offline distillation of logged frontier traces into a task-specific LoRA adapter | Planned |
 | **Phase 4** | `phase-4-multi-lora-serving` | Multi-LoRA serving (`vLLM` with `enable_lora=True`) hosting multiple specialist robot skills on one GPU | Planned |
 
@@ -54,7 +54,7 @@ Each phase lives on its own branch so you can check out any stage, run the exact
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | `phase-0-monolithic-baseline` (`gemini-3.5-flash-lite`) | 5/5 (100%) | 0 | 6.94s *(8.8 calls)* | 11,095 in / 200 out | $1.19 |
 | `phase-1-gateway-and-evals` (`ollama/qwen2.5:7b` local) | 5/5 (100%) | 0 | 4.5s–8.7s warm *(8.4 calls)* | 0 cloud *(13,737 local)* | $0.00 |
-| `phase-2-router-and-local-slm` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| `phase-2-router-and-local-slm` (`hybrid` 63%–100% local) | 5/5 (100%) | 0 | 4.4s–6.96s p50 *(6L/1C on slip)* | 4,482 in / 95 out *(-60%)* | $0.49 *(-59%)* |
 | `phase-3-lora-distillation` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
 | `phase-4-multi-lora-serving` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
 
