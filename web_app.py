@@ -233,13 +233,8 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                         cum_out += step.output_tokens
                         cum_lat += step.latency_ms
 
-                        # Render animated transition frames on the EGL thread
-                        fut_frames = loop.run_in_executor(
-                            gl_executor, _animate_frames, active_sim, 12
-                        )
-                        frames = asyncio.run_coroutine_threadsafe(
-                            fut_frames, loop
-                        ).result()
+                        # Render animated transition frames on the dedicated EGL thread (thread-safe)
+                        frames = gl_executor.submit(_animate_frames, active_sim, 12).result()
 
                         async def _push_step() -> None:
                             for frame in frames:
