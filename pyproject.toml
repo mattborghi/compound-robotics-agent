@@ -1,0 +1,15 @@
+[project]
+name = "compound-robotics-agent"
+version = "0.1.0"
+description = "Phase 0: Monolithic cloud LLM baseline for a tabletop robotic manipulation agent"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "google-genai>=1.10.0",
+    "pydantic>=2.10.0",
+    "python-dotenv>=1.0.1",
+    "rich>=13.9.0",
+]
+
+[tool.uv]
+package = false
