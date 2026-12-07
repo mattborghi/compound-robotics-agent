@@ -4,6 +4,10 @@
 
 This repository is a hands-on, branch-by-branch engineering lab exploring how to evolve a **Tabletop Robotic Manipulation Agent** from a monolithic cloud LLM prototype (Phase 0) into a fast, low-cost, vendor-independent **Compound AI System** powered by local SLMs (`qwen2.5:7b` via Ollama) and task-specific LoRA adapters.
 
+![Compound Robotics Agent — Interactive 3D MuJoCo Studio](docs/mujoco_studio_preview.png)
+
+*Interactive 3D MuJoCo Physics Studio (`uv run python web_app.py`): orbit/zoom the live MuJoCo tabletop workspace, run the 5 standardized benchmark scenarios or any custom prompt, and watch real-time token multiplication, latency, and estimated cost.*
+
 ---
 
 ## Why Robotics?
