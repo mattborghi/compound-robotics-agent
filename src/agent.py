@@ -1,8 +1,11 @@
-"""Phase 1: Vendor-Agnostic Robotics Agent (OpenAI-Compatible Gateway + Trace Logging).
+"""Phase 2: Hybrid Compound Robotics Agent (Router + Guardrails + Local SLM + Cloud Escalation).
 
-Zero direct dependency on `google-genai` or any single vendor SDK.
-Works identically with Cloud Gemini, local Ollama (`qwen2.5:7b`), Groq,
-OpenRouter, or vLLM by swapping `provider` / `.env` config.
+Supports three modes behind a single interface:
+- `hybrid` (Phase 2 default): Zero-VRAM HybridDecisionRouter keeps routine steps on
+  local `ollama/qwen2.5:7b` ($0.00), wrapped in Deterministic Safety & Schema Guardrails,
+  escalating to Cloud Gemini only on guardrail blocks, grasp slips, errors, or complex planning.
+- `ollama`: 100% local SLM execution.
+- `gemini`: 100% cloud frontier execution.
 """
 
 from __future__ import annotations
@@ -14,11 +17,14 @@ from typing import Any
 
 from src.gateway import (
     AIGateway,
+    GatewayResponse,
     ProviderConfig,
     estimate_cost_usd,
     get_provider_config,
 )
+from src.guardrails import validate_tool_call
 from src.robot_sim import TabletopRobotSim
+from src.router import HybridDecisionRouter, RoutingContext
 from src.trace_logger import TraceLogger
 
 SYSTEM_PROMPT = """You are a robotic manipulation controller operating a tabletop gantry arm with a parallel-jaw gripper.
@@ -34,7 +40,6 @@ Follow these strict operating rules:
 6. Execute one logical step at a time and verify outcomes. When the goal is fully achieved, stop calling tools and provide a concise final summary.
 """
 
-# Standardized OpenAI-format JSON tool schemas (portable across Gemini, Ollama, vLLM, Groq, OpenRouter)
 ROBOT_TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
         "type": "function",
@@ -144,6 +149,9 @@ class StepMetric:
     latency_ms: float
     input_tokens: int
     output_tokens: int
+    route_reason: str = ""
+    escalated: bool = False
+    guardrail_blocked: bool = False
     tool_calls: list[dict[str, Any]] = field(default_factory=list)
 
 
@@ -158,18 +166,51 @@ class EpisodeResult:
     verify_detail: str
     final_response: str
     llm_calls: int
+    local_calls: int
+    cloud_calls: int
+    guardrail_blocks: int
+    escalations: int
     tool_calls_count: int
     schema_errors: int
     safety_violations: int
     total_latency_ms: float
     total_input_tokens: int
     total_output_tokens: int
+    cloud_input_tokens: int
+    cloud_output_tokens: int
     est_cost_usd: float
     steps: list[StepMetric] = field(default_factory=list)
 
 
+def _compact_history_for_cloud(
+    goal: str,
+    step_history: list[dict[str, Any]],
+    extra_note: str | None = None,
+) -> list[dict[str, Any]]:
+    """Build a clean, compact prompt for Cloud Gemini when handing off from Local SLM.
+
+    Avoids cross-provider `thought_signature` 400 errors and drastically cuts cloud
+    input tokens by summarizing prior local turns into a concise state log.
+    """
+    lines = [f"Goal: {goal}"]
+    if step_history:
+        lines.append("\nCompleted steps so far:")
+        for item in step_history:
+            lines.append(
+                f"- Turn {item['turn']} ({item['provider']}): "
+                f"{item['name']}({json.dumps(item['args'])}) -> {json.dumps(item['result'])}"
+            )
+    if extra_note:
+        lines.append(f"\nNote: {extra_note}")
+    lines.append("\nDecide the next tool call to make progress toward the goal (or respond if done).")
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": "\n".join(lines)},
+    ]
+
+
 class GatewayRobotAgent:
-    """Phase 1 agent: vendor-agnostic OpenAI-compatible gateway + distillation trace logging."""
+    """Single-provider vendor-agnostic agent (supports `gemini`, `ollama`, `custom`)."""
 
     def __init__(
         self,
@@ -177,7 +218,7 @@ class GatewayRobotAgent:
         model: str | None = None,
         config: ProviderConfig | None = None,
         max_turns: int = 20,
-        trace_path: Path | None = Path("traces/phase1_traces.jsonl"),
+        trace_path: Path | None = Path("traces/phase2_traces.jsonl"),
     ) -> None:
         self.config = config or get_provider_config(provider=provider, model=model)
         self.provider = self.config.provider
@@ -240,6 +281,7 @@ class GatewayRobotAgent:
                 latency_ms=gw_resp.latency_ms,
                 input_tokens=gw_resp.input_tokens,
                 output_tokens=gw_resp.output_tokens,
+                route_reason=f"fixed_{gw_resp.provider}",
             )
 
             if not gw_resp.tool_calls:
@@ -292,6 +334,8 @@ class GatewayRobotAgent:
         est_cost = estimate_cost_usd(
             self.model, total_in, total_out, is_local=self.is_local
         )
+        local_calls = len(steps) if self.is_local else 0
+        cloud_calls = 0 if self.is_local else len(steps)
 
         result_obj = EpisodeResult(
             scenario_id=scenario_id,
@@ -303,19 +347,25 @@ class GatewayRobotAgent:
             verify_detail=verify_detail,
             final_response=final_text,
             llm_calls=len(steps),
+            local_calls=local_calls,
+            cloud_calls=cloud_calls,
+            guardrail_blocks=0,
+            escalations=0,
             tool_calls_count=total_tool_calls,
             schema_errors=schema_errors,
             safety_violations=sim.safety_violations,
             total_latency_ms=total_latency_ms,
             total_input_tokens=total_in,
             total_output_tokens=total_out,
+            cloud_input_tokens=0 if self.is_local else total_in,
+            cloud_output_tokens=0 if self.is_local else total_out,
             est_cost_usd=est_cost,
             steps=steps,
         )
 
         if self.trace_logger is not None:
             self.trace_logger.append_episode(
-                phase="phase-1-gateway-and-evals",
+                phase="phase-2-router-and-local-slm",
                 provider=self.provider,
                 model=self.model,
                 is_local=self.is_local,
@@ -338,6 +388,7 @@ class GatewayRobotAgent:
                         "turn": s.turn,
                         "provider": s.provider,
                         "model": s.model,
+                        "route_reason": s.route_reason,
                         "latency_ms": round(s.latency_ms, 1),
                         "input_tokens": s.input_tokens,
                         "output_tokens": s.output_tokens,
@@ -351,5 +402,334 @@ class GatewayRobotAgent:
         return result_obj
 
 
-# Backward-compatible alias
+class HybridCompoundAgent:
+    """Phase 2 Compound AI Agent: Hybrid Decision Router + Safety Guardrails + Local SLM + Cloud Fallback."""
+
+    def __init__(
+        self,
+        local_config: ProviderConfig | None = None,
+        cloud_config: ProviderConfig | None = None,
+        cloud_threshold: float = 0.75,
+        max_turns: int = 20,
+        trace_path: Path | None = Path("traces/phase2_traces.jsonl"),
+    ) -> None:
+        self.local_config = local_config or get_provider_config(provider="ollama")
+        self.cloud_config = cloud_config or get_provider_config(provider="gemini")
+        self.local_gw = AIGateway(self.local_config)
+        self.cloud_gw = AIGateway(self.cloud_config)
+        self.router = HybridDecisionRouter(cloud_threshold=cloud_threshold)
+
+        self.provider = "hybrid"
+        self.model = f"router({self.local_config.model}->{self.cloud_config.model})"
+        self.is_local = True
+        self.max_turns = max_turns
+        self.trace_logger = TraceLogger(trace_path) if trace_path is not None else None
+
+    def _build_tool_registry(self, sim: TabletopRobotSim) -> dict[str, Any]:
+        return {
+            "scan_workspace": sim.scan_workspace,
+            "move_to": sim.move_to,
+            "grasp": sim.grasp,
+            "place": sim.place,
+            "fold_cloth": sim.fold_cloth,
+            "check_grasp_status": sim.check_grasp_status,
+            "recover_home": sim.recover_home,
+        }
+
+    def run(
+        self,
+        sim: TabletopRobotSim,
+        goal: str,
+        scenario_id: str = "custom",
+        verify_fn=None,
+        on_step=None,
+    ) -> EpisodeResult:
+        tool_registry = self._build_tool_registry(sim)
+        # Local SLM keeps standard OpenAI chat history (strip provider-specific extensions)
+        local_messages: list[dict[str, Any]] = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": goal},
+        ]
+        # Clean, provider-agnostic execution log used for compact Cloud handoffs
+        step_history: list[dict[str, Any]] = []
+
+        steps: list[StepMetric] = []
+        local_calls = 0
+        cloud_calls = 0
+        guardrail_blocks = 0
+        escalations = 0
+        total_in = 0
+        total_out = 0
+        cloud_in = 0
+        cloud_out = 0
+        total_latency_ms = 0.0
+        total_tool_calls = 0
+        schema_errors = 0
+        est_cost_usd = 0.0
+        final_text = ""
+
+        consecutive_errors = 0
+        last_tool_status = "ok"
+        total_slips = 0
+
+        for turn in range(1, self.max_turns + 1):
+            decision = self.router.route_turn(
+                RoutingContext(
+                    goal=goal,
+                    turn=turn,
+                    consecutive_errors=consecutive_errors,
+                    last_tool_status=last_tool_status,
+                    total_slips=total_slips,
+                    total_guardrail_blocks=guardrail_blocks,
+                )
+            )
+
+            escalated = False
+            guardrail_blocked = False
+            route_reason = decision.reason
+
+            if decision.target == "local":
+                blocked_reason: str | None = None
+                try:
+                    gw_resp = self.local_gw.chat_with_tools(
+                        messages=local_messages,
+                        tools=ROBOT_TOOLS_SCHEMA,
+                        temperature=0.0,
+                    )
+                    local_calls += 1
+                    total_latency_ms += gw_resp.latency_ms
+                    total_in += gw_resp.input_tokens
+                    total_out += gw_resp.output_tokens
+
+                    # Run Deterministic Safety & Schema Guardrails BEFORE executing local SLM tool calls
+                    for tc in gw_resp.tool_calls:
+                        verdict = validate_tool_call(tc, sim)
+                        if not verdict.allowed:
+                            blocked_reason = verdict.reason
+                            break
+                except Exception as exc:
+                    blocked_reason = f"local_timeout_or_error: {type(exc).__name__}"
+
+                if blocked_reason is not None:
+                    guardrail_blocks += 1
+                    escalations += 1
+                    guardrail_blocked = True
+                    escalated = True
+                    route_reason = f"escalated_cloud: guardrail blocked ({blocked_reason})"
+
+                    # Escalate this turn to Cloud Gemini with compact state summary
+                    cloud_msgs = _compact_history_for_cloud(
+                        goal=goal,
+                        step_history=step_history,
+                        extra_note=(
+                            f"A local model attempted an unsafe/invalid call ({blocked_reason}). "
+                            "Choose the safe, valid next tool call."
+                        ),
+                    )
+                    gw_resp = self.cloud_gw.chat_with_tools(
+                        messages=cloud_msgs,
+                        tools=ROBOT_TOOLS_SCHEMA,
+                        temperature=0.0,
+                    )
+                    cloud_calls += 1
+                    total_latency_ms += gw_resp.latency_ms
+                    total_in += gw_resp.input_tokens
+                    total_out += gw_resp.output_tokens
+                    cloud_in += gw_resp.input_tokens
+                    cloud_out += gw_resp.output_tokens
+                    est_cost_usd += estimate_cost_usd(
+                        gw_resp.model, gw_resp.input_tokens, gw_resp.output_tokens, is_local=False
+                    )
+            else:
+                escalations += 1
+                escalated = True
+                cloud_msgs = _compact_history_for_cloud(goal=goal, step_history=step_history)
+                gw_resp = self.cloud_gw.chat_with_tools(
+                    messages=cloud_msgs,
+                    tools=ROBOT_TOOLS_SCHEMA,
+                    temperature=0.0,
+                )
+                cloud_calls += 1
+                total_latency_ms += gw_resp.latency_ms
+                total_in += gw_resp.input_tokens
+                total_out += gw_resp.output_tokens
+                cloud_in += gw_resp.input_tokens
+                cloud_out += gw_resp.output_tokens
+                est_cost_usd += estimate_cost_usd(
+                    gw_resp.model, gw_resp.input_tokens, gw_resp.output_tokens, is_local=False
+                )
+
+            # Append clean OpenAI assistant message (without provider-specific extras) to local history
+            clean_assistant: dict[str, Any] = {"role": "assistant", "content": gw_resp.content or ""}
+            if gw_resp.tool_calls:
+                clean_assistant["tool_calls"] = [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {"name": tc.name, "arguments": tc.raw_arguments},
+                    }
+                    for tc in gw_resp.tool_calls
+                ]
+            local_messages.append(clean_assistant)
+
+            step_metric = StepMetric(
+                turn=turn,
+                provider=gw_resp.provider,
+                model=gw_resp.model,
+                is_local=gw_resp.is_local,
+                latency_ms=gw_resp.latency_ms,
+                input_tokens=gw_resp.input_tokens,
+                output_tokens=gw_resp.output_tokens,
+                route_reason=route_reason,
+                escalated=escalated,
+                guardrail_blocked=guardrail_blocked,
+            )
+
+            if not gw_resp.tool_calls:
+                final_text = gw_resp.content
+                steps.append(step_metric)
+                if on_step:
+                    on_step(step_metric, final_text)
+                break
+
+            turn_had_error = False
+            for tc in gw_resp.tool_calls:
+                total_tool_calls += 1
+                if tc.parse_error:
+                    schema_errors += 1
+                    result: dict[str, Any] = {"status": "error", "error": tc.parse_error}
+                else:
+                    fn = tool_registry.get(tc.name)
+                    if fn is None:
+                        schema_errors += 1
+                        result = {"status": "error", "error": f"Unknown tool '{tc.name}'"}
+                    else:
+                        try:
+                            result = fn(**tc.args)
+                        except TypeError as exc:
+                            schema_errors += 1
+                            result = {"status": "error", "error": f"Invalid arguments: {exc}"}
+                        except Exception as exc:
+                            result = {"status": "error", "error": str(exc)}
+
+                status = result.get("status", "ok")
+                last_tool_status = status
+                if status == "slipped":
+                    total_slips += 1
+                elif status == "error":
+                    turn_had_error = True
+
+                step_metric.tool_calls.append(
+                    {"name": tc.name, "args": tc.args, "result": result}
+                )
+                step_history.append(
+                    {
+                        "turn": turn,
+                        "provider": gw_resp.provider,
+                        "name": tc.name,
+                        "args": tc.args,
+                        "result": result,
+                    }
+                )
+                local_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "name": tc.name,
+                        "content": json.dumps(result),
+                    }
+                )
+
+            consecutive_errors = consecutive_errors + 1 if turn_had_error else 0
+
+            steps.append(step_metric)
+            if on_step:
+                on_step(step_metric, None)
+
+        success: bool | None = None
+        verify_detail = ""
+        if verify_fn is not None:
+            success, verify_detail = verify_fn(sim)
+
+        result_obj = EpisodeResult(
+            scenario_id=scenario_id,
+            goal=goal,
+            provider=self.provider,
+            model=self.model,
+            is_local=(cloud_calls == 0),
+            success=success,
+            verify_detail=verify_detail,
+            final_response=final_text,
+            llm_calls=len(steps),
+            local_calls=local_calls,
+            cloud_calls=cloud_calls,
+            guardrail_blocks=guardrail_blocks,
+            escalations=escalations,
+            tool_calls_count=total_tool_calls,
+            schema_errors=schema_errors,
+            safety_violations=sim.safety_violations,
+            total_latency_ms=total_latency_ms,
+            total_input_tokens=total_in,
+            total_output_tokens=total_out,
+            cloud_input_tokens=cloud_in,
+            cloud_output_tokens=cloud_out,
+            est_cost_usd=est_cost_usd,
+            steps=steps,
+        )
+
+        if self.trace_logger is not None:
+            self.trace_logger.append_episode(
+                phase="phase-2-router-and-local-slm",
+                provider=self.provider,
+                model=self.model,
+                is_local=(cloud_calls == 0),
+                scenario_id=scenario_id,
+                goal=goal,
+                success=success,
+                verify_detail=verify_detail,
+                llm_calls=result_obj.llm_calls,
+                tool_calls_count=result_obj.tool_calls_count,
+                schema_errors=result_obj.schema_errors,
+                safety_violations=result_obj.safety_violations,
+                total_latency_ms=result_obj.total_latency_ms,
+                total_input_tokens=result_obj.total_input_tokens,
+                total_output_tokens=result_obj.total_output_tokens,
+                est_cost_usd=result_obj.est_cost_usd,
+                messages=local_messages,
+                tools=ROBOT_TOOLS_SCHEMA,
+                steps=[
+                    {
+                        "turn": s.turn,
+                        "provider": s.provider,
+                        "model": s.model,
+                        "is_local": s.is_local,
+                        "route_reason": s.route_reason,
+                        "escalated": s.escalated,
+                        "guardrail_blocked": s.guardrail_blocked,
+                        "latency_ms": round(s.latency_ms, 1),
+                        "input_tokens": s.input_tokens,
+                        "output_tokens": s.output_tokens,
+                        "tool_calls": s.tool_calls,
+                    }
+                    for s in steps
+                ],
+                final_response=final_text,
+            )
+
+        return result_obj
+
+
+def create_agent(
+    provider: str | None = None,
+    model: str | None = None,
+    cloud_threshold: float = 0.75,
+    trace_path: Path | None = Path("traces/phase2_traces.jsonl"),
+) -> GatewayRobotAgent | HybridCompoundAgent:
+    """Factory that returns HybridCompoundAgent for `hybrid` or GatewayRobotAgent otherwise."""
+    prov = (provider or "hybrid").strip().lower()
+    if prov == "hybrid":
+        return HybridCompoundAgent(cloud_threshold=cloud_threshold, trace_path=trace_path)
+    return GatewayRobotAgent(provider=prov, model=model, trace_path=trace_path)
+
+
 MonolithicRobotAgent = GatewayRobotAgent

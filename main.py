@@ -10,7 +10,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
-from src.agent import EpisodeResult, GatewayRobotAgent, StepMetric
+from src.agent import EpisodeResult, StepMetric, create_agent
 from src.robot_sim import TabletopRobotSim
 from src.scenarios import SCENARIOS
 
@@ -18,22 +18,23 @@ console = Console()
 
 
 def _print_step(step: StepMetric, final_text: str | None) -> None:
-    badge = "LOCAL" if step.is_local else "CLOUD"
+    badge = "[green]LOCAL[/green]" if step.is_local else "[magenta]CLOUD[/magenta]"
+    reason_str = f" [dim]({step.route_reason})[/dim]" if step.route_reason else ""
     if step.tool_calls:
         for tc in step.tool_calls:
             status = tc["result"].get("status", "ok")
             color = "green" if status == "ok" else "yellow" if status == "slipped" else "red"
             console.print(
-                f"  [dim]Turn {step.turn:02d} [{badge}] ({step.latency_ms:.0f}ms | "
+                f"  [dim]Turn {step.turn:02d}[/dim] {badge} [dim]({step.latency_ms:.0f}ms | "
                 f"{step.input_tokens}in/{step.output_tokens}out)[/dim] "
                 f"-> [bold cyan]{tc['name']}[/bold cyan]({tc['args']}) "
-                f"[{color}]{status}[/{color}]"
+                f"[{color}]{status}[/{color}]{reason_str}"
             )
     elif final_text:
         console.print(
-            f"  [dim]Turn {step.turn:02d} [{badge}] ({step.latency_ms:.0f}ms | "
+            f"  [dim]Turn {step.turn:02d}[/dim] {badge} [dim]({step.latency_ms:.0f}ms | "
             f"{step.input_tokens}in/{step.output_tokens}out)[/dim] "
-            f"[bold green]DONE[/bold green]"
+            f"[bold green]DONE[/bold green]{reason_str}"
         )
 
 
@@ -101,10 +102,16 @@ def main() -> int:
     parser.add_argument(
         "--provider",
         type=str,
-        default=None,
-        help="Provider preset: gemini | ollama | custom (defaults to LLM_PROVIDER in .env)",
+        default="hybrid",
+        help="Provider mode: hybrid | ollama | gemini | custom (default: hybrid)",
     )
     parser.add_argument("--model", type=str, default=None, help="Optional model override")
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        default=0.75,
+        help="Hybrid router cloud escalation threshold in [0.0, 1.0] (default: 0.75)",
+    )
     parser.add_argument("--scenario", type=str, choices=list(SCENARIOS.keys()))
     parser.add_argument("--benchmark", action="store_true", help="Run all 5 benchmark scenarios")
     parser.add_argument("--goal", type=str, help="Run a custom natural-language robot goal")
@@ -120,9 +127,11 @@ def main() -> int:
         parser.print_help()
         return 0
 
-    agent = GatewayRobotAgent(provider=args.provider, model=args.model)
+    agent = create_agent(
+        provider=args.provider, model=args.model, cloud_threshold=args.threshold
+    )
     console.print(
-        f"[bold]Phase 1 Gateway Agent[/bold] | Provider: [cyan]{agent.provider}[/cyan] "
+        f"[bold]Phase 2 Compound Agent[/bold] | Mode: [cyan]{agent.provider}[/cyan] "
         f"| Model: [cyan]{agent.model}[/cyan]\n"
     )
 

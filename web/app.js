@@ -171,11 +171,15 @@
             })
             .join("");
           const locality = msg.is_local ? "LOCAL" : "CLOUD";
+          const routeBadge = msg.route_reason
+            ? `<div class="obj-meta" style="margin-bottom:0.2rem">Route: ${escapeHtml(msg.route_reason)}</div>`
+            : "";
           appendTraceItem(`
             <div class="trace-item-head">
               <span>Turn ${String(msg.turn).padStart(2, "0")} · [${locality}] ${escapeHtml(msg.model)}</span>
               <span>${Math.round(msg.latency_ms)}ms · ${msg.input_tokens}in/${msg.output_tokens}out</span>
             </div>
+            ${routeBadge}
             ${callsHtml}
           `);
         } else if (msg.final_text) {

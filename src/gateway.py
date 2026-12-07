@@ -94,16 +94,22 @@ def list_available_providers() -> list[dict[str, Any]]:
     ollama_model = os.getenv("OLLAMA_MODEL", "qwen2.5:7b").strip()
     return [
         {
-            "id": "gemini",
-            "label": f"Cloud · {gemini_model}",
-            "model": gemini_model,
-            "is_local": False,
+            "id": "hybrid",
+            "label": f"Hybrid Router · Auto ({ollama_model} + {gemini_model})",
+            "model": f"router({ollama_model}->{gemini_model})",
+            "is_local": True,
         },
         {
             "id": "ollama",
             "label": f"Local · ollama/{ollama_model}",
             "model": ollama_model,
             "is_local": True,
+        },
+        {
+            "id": "gemini",
+            "label": f"Cloud · {gemini_model}",
+            "model": gemini_model,
+            "is_local": False,
         },
     ]
 
@@ -142,11 +148,13 @@ class AIGateway:
 
     def __init__(self, config: ProviderConfig) -> None:
         self.config = config
-        http_client = DefaultHttpxClient(trust_env=False, timeout=120.0) if config.is_local else None
+        req_timeout = 25.0 if config.is_local else 90.0
+        http_client = DefaultHttpxClient(trust_env=False, timeout=req_timeout) if config.is_local else None
         self.client = OpenAI(
             base_url=config.base_url,
             api_key=config.api_key,
-            timeout=120.0,
+            timeout=req_timeout,
+            max_retries=0 if config.is_local else 2,
             http_client=http_client,
         )
 
@@ -157,16 +165,21 @@ class AIGateway:
         temperature: float = 0.0,
         max_retries: int = 5,
     ) -> GatewayResponse:
+        kwargs: dict[str, Any] = {
+            "model": self.config.model,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto",
+            "temperature": temperature,
+        }
+        if self.config.is_local:
+            # Prevent local SLM infinite repetition loops; robot tool calls need <150 tokens
+            kwargs["max_tokens"] = 300
+
         for attempt in range(max_retries):
             t0 = time.perf_counter()
             try:
-                resp = self.client.chat.completions.create(
-                    model=self.config.model,
-                    messages=messages,
-                    tools=tools,
-                    tool_choice="auto",
-                    temperature=temperature,
-                )
+                resp = self.client.chat.completions.create(**kwargs)
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
                 return self._parse_response(resp, elapsed_ms)
             except RateLimitError as exc:

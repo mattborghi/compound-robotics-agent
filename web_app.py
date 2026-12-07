@@ -22,8 +22,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
-from src.agent import EpisodeResult, GatewayRobotAgent, StepMetric
-from src.gateway import estimate_cost_usd, get_provider_config, list_available_providers
+from src.agent import EpisodeResult, StepMetric, create_agent
+from src.gateway import estimate_cost_usd, list_available_providers
 from src.robot_sim import CAMERA_PRESETS, TabletopRobotSim
 from src.scenarios import SCENARIOS
 
@@ -81,10 +81,12 @@ async def index() -> FileResponse:
 
 @app.get("/api/config")
 async def get_config() -> dict[str, Any]:
-    default_provider = os.getenv("LLM_PROVIDER", "gemini").strip().lower()
+    default_provider = os.getenv("LLM_PROVIDER", "hybrid").strip().lower()
+    if default_provider not in ("hybrid", "ollama", "gemini"):
+        default_provider = "hybrid"
     return {
-        "phase": "Phase 1 — Vendor-Agnostic Gateway + Golden Evals (Real MuJoCo Physics)",
-        "branch": "phase-1-gateway-and-evals",
+        "phase": "Phase 2 — Hybrid Router + Local SLM + Safety Guardrails (Real MuJoCo Physics)",
+        "branch": "phase-2-router-and-local-slm",
         "default_provider": default_provider,
         "providers": list_available_providers(),
         "model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip(),
@@ -183,8 +185,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                 scenario_id = msg.get("scenario_id")
                 custom_goal = (msg.get("goal") or "").strip()
                 inject_slip = bool(msg.get("inject_slip", False))
-                provider_id = (msg.get("provider") or os.getenv("LLM_PROVIDER", "gemini")).strip().lower()
-                provider_cfg = get_provider_config(provider=provider_id)
+                provider_id = (msg.get("provider") or "hybrid").strip().lower()
 
                 old_sim = sim
                 if scenario_id and scenario_id in SCENARIOS:
@@ -230,6 +231,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                     nonlocal task_running
                     cum_in = 0
                     cum_out = 0
+                    cum_cost = 0.0
                     cum_lat = 0.0
                     cum_calls = 0
                     last_frame_ts = 0.0
@@ -249,25 +251,28 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                     active_sim.on_physics_tick = _on_physics_tick
 
                     def _on_step(step: StepMetric, final_text: str | None) -> None:
-                        nonlocal cum_in, cum_out, cum_lat, cum_calls
+                        nonlocal cum_in, cum_out, cum_cost, cum_lat, cum_calls
                         cum_calls += 1
                         cum_in += step.input_tokens
                         cum_out += step.output_tokens
                         cum_lat += step.latency_ms
+                        cum_cost += estimate_cost_usd(
+                            step.model, step.input_tokens, step.output_tokens, is_local=step.is_local
+                        )
 
                         frame_jpg = gl_executor.submit(_render_sim, active_sim, 82).result()
 
                         async def _push_step() -> None:
                             await send_frame(frame_jpg)
-                            est_cost = estimate_cost_usd(
-                                step.model, cum_in, cum_out, is_local=step.is_local
-                            )
                             await send_json(
                                 {
                                     "type": "step",
                                     "provider": step.provider,
                                     "model": step.model,
                                     "is_local": step.is_local,
+                                    "route_reason": step.route_reason,
+                                    "escalated": step.escalated,
+                                    "guardrail_blocked": step.guardrail_blocked,
                                     "turn": step.turn,
                                     "latency_ms": round(step.latency_ms, 1),
                                     "input_tokens": step.input_tokens,
@@ -279,7 +284,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                                         "latency_ms": round(cum_lat, 1),
                                         "input_tokens": cum_in,
                                         "output_tokens": cum_out,
-                                        "est_cost_per_1k": round(est_cost * 1000, 2),
+                                        "est_cost_per_1k": round(cum_cost * 1000, 2),
                                     },
                                     "sim": _serialize_sim_state(active_sim),
                                 }
@@ -288,7 +293,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                         asyncio.run_coroutine_threadsafe(_push_step(), loop).result()
 
                     def _run_blocking() -> EpisodeResult:
-                        agent = GatewayRobotAgent(config=provider_cfg)
+                        agent = create_agent(provider=provider_id)
                         return agent.run(
                             sim=active_sim,
                             goal=active_goal,
