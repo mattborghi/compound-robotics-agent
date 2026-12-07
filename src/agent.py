@@ -410,17 +410,23 @@ class HybridCompoundAgent:
         local_config: ProviderConfig | None = None,
         cloud_config: ProviderConfig | None = None,
         cloud_threshold: float = 0.75,
+        use_skill_adapters: bool = False,
         max_turns: int = 20,
-        trace_path: Path | None = Path("traces/phase2_traces.jsonl"),
+        trace_path: Path | None = Path("traces/phase4_traces.jsonl"),
     ) -> None:
         self.local_config = local_config or get_provider_config(provider="ollama")
         self.cloud_config = cloud_config or get_provider_config(provider="gemini")
         self.local_gw = AIGateway(self.local_config)
         self.cloud_gw = AIGateway(self.cloud_config)
         self.router = HybridDecisionRouter(cloud_threshold=cloud_threshold)
+        self.use_skill_adapters = use_skill_adapters
 
-        self.provider = "hybrid"
-        self.model = f"router({self.local_config.model}->{self.cloud_config.model})"
+        self.provider = "multilora" if use_skill_adapters else "hybrid"
+        self.model = (
+            f"multilora->{self.cloud_config.model}"
+            if use_skill_adapters
+            else f"router({self.local_config.model}->{self.cloud_config.model})"
+        )
         self.is_local = True
         self.max_turns = max_turns
         self.trace_logger = TraceLogger(trace_path) if trace_path is not None else None
@@ -473,20 +479,26 @@ class HybridCompoundAgent:
         total_slips = 0
 
         for turn in range(1, self.max_turns + 1):
-            decision = self.router.route_turn(
-                RoutingContext(
-                    goal=goal,
-                    turn=turn,
-                    consecutive_errors=consecutive_errors,
-                    last_tool_status=last_tool_status,
-                    total_slips=total_slips,
-                    total_guardrail_blocks=guardrail_blocks,
-                )
+            r_ctx = RoutingContext(
+                goal=goal,
+                turn=turn,
+                consecutive_errors=consecutive_errors,
+                last_tool_status=last_tool_status,
+                total_slips=total_slips,
+                total_guardrail_blocks=guardrail_blocks,
+            )
+            decision = self.router.route_turn(r_ctx)
+            skill_adapter = (
+                self.router.select_skill_adapter(r_ctx) if self.use_skill_adapters else None
             )
 
             escalated = False
             guardrail_blocked = False
-            route_reason = decision.reason
+            route_reason = (
+                f"{decision.reason} [adapter={skill_adapter}]"
+                if (decision.target == "local" and skill_adapter)
+                else decision.reason
+            )
 
             if decision.target == "local":
                 blocked_reason: str | None = None
@@ -495,6 +507,7 @@ class HybridCompoundAgent:
                         messages=local_messages,
                         tools=ROBOT_TOOLS_SCHEMA,
                         temperature=0.0,
+                        model_override=skill_adapter,
                     )
                     local_calls += 1
                     total_latency_ms += gw_resp.latency_ms
@@ -723,10 +736,17 @@ def create_agent(
     provider: str | None = None,
     model: str | None = None,
     cloud_threshold: float = 0.75,
-    trace_path: Path | None = Path("traces/phase2_traces.jsonl"),
+    trace_path: Path | None = Path("traces/phase4_traces.jsonl"),
 ) -> GatewayRobotAgent | HybridCompoundAgent:
-    """Factory that returns HybridCompoundAgent for `hybrid` or GatewayRobotAgent otherwise."""
+    """Factory returning HybridCompoundAgent for `hybrid`/`multilora` or GatewayRobotAgent otherwise."""
     prov = (provider or "hybrid").strip().lower()
+    if prov == "multilora":
+        return HybridCompoundAgent(
+            local_config=get_provider_config(provider="multilora"),
+            cloud_threshold=cloud_threshold,
+            use_skill_adapters=True,
+            trace_path=trace_path,
+        )
     if prov == "hybrid":
         return HybridCompoundAgent(cloud_threshold=cloud_threshold, trace_path=trace_path)
     return GatewayRobotAgent(provider=prov, model=model, trace_path=trace_path)

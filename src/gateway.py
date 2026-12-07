@@ -57,6 +57,18 @@ def get_provider_config(
             is_local=True,
         )
 
+    if prov == "multilora":
+        base_url = os.getenv("MULTILORA_BASE_URL", "http://127.0.0.1:8001/v1").strip()
+        mdl = (model or "skill_pick_place").strip()
+        return ProviderConfig(
+            provider="multilora",
+            label=f"Multi-LoRA ({mdl})",
+            base_url=base_url,
+            api_key=os.getenv("MULTILORA_API_KEY", "local-multilora"),
+            model=mdl,
+            is_local=True,
+        )
+
     if prov == "custom":
         base_url = os.getenv("LLM_BASE_URL", "").strip()
         api_key = os.getenv("LLM_API_KEY", "").strip() or "none"
@@ -97,6 +109,12 @@ def list_available_providers() -> list[dict[str, Any]]:
             "id": "hybrid",
             "label": f"Hybrid Router · Auto ({ollama_model} + {gemini_model})",
             "model": f"router({ollama_model}->{gemini_model})",
+            "is_local": True,
+        },
+        {
+            "id": "multilora",
+            "label": f"Multi-LoRA · Per-Skill Adapters + {gemini_model}",
+            "model": f"multilora->{gemini_model}",
             "is_local": True,
         },
         {
@@ -164,9 +182,11 @@ class AIGateway:
         tools: list[dict[str, Any]],
         temperature: float = 0.0,
         max_retries: int = 5,
+        model_override: str | None = None,
     ) -> GatewayResponse:
+        active_model = model_override or self.config.model
         kwargs: dict[str, Any] = {
-            "model": self.config.model,
+            "model": active_model,
             "messages": messages,
             "tools": tools,
             "tool_choice": "auto",
@@ -181,7 +201,7 @@ class AIGateway:
             try:
                 resp = self.client.chat.completions.create(**kwargs)
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                return self._parse_response(resp, elapsed_ms)
+                return self._parse_response(resp, elapsed_ms, active_model=active_model)
             except RateLimitError as exc:
                 if attempt < max_retries - 1:
                     match = re.search(r"retry in (\d+(?:\.\d+)?)s", str(exc), re.IGNORECASE)
@@ -196,7 +216,9 @@ class AIGateway:
                 raise
         raise RuntimeError("Exceeded max retries in AIGateway.chat_with_tools")
 
-    def _parse_response(self, resp: Any, elapsed_ms: float) -> GatewayResponse:
+    def _parse_response(
+        self, resp: Any, elapsed_ms: float, active_model: str | None = None
+    ) -> GatewayResponse:
         choice = resp.choices[0]
         msg = choice.message
         content = msg.content or ""
@@ -260,6 +282,6 @@ class AIGateway:
             output_tokens=out_tok,
             latency_ms=elapsed_ms,
             provider=self.config.provider,
-            model=self.config.model,
+            model=active_model or self.config.model,
             is_local=self.config.is_local,
         )

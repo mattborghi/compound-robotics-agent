@@ -73,6 +73,17 @@ class HybridDecisionRouter:
 
         return round(min(1.0, score), 2)
 
+    def select_skill_adapter(self, ctx: RoutingContext) -> str:
+        """Select the specialist Multi-LoRA adapter name for the current turn."""
+        g = ctx.goal.lower()
+        if ctx.last_tool_status == "slipped" or ctx.total_slips > 0 or "slip" in g or "recover" in g:
+            return "skill_fault_recovery"
+        if "cloth" in g or "fold" in g:
+            return "skill_cloth_fold"
+        if "glass" in g or "cup" in g or "fragile" in g or "safe_zone" in g:
+            return "skill_fragile_safety"
+        return "skill_pick_place"
+
     def route_turn(self, ctx: RoutingContext) -> RouteDecision:
         """Decide whether this turn should run on the Local SLM or Cloud model."""
         complexity = self.score_goal_complexity(ctx.goal)

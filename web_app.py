@@ -82,11 +82,11 @@ async def index() -> FileResponse:
 @app.get("/api/config")
 async def get_config() -> dict[str, Any]:
     default_provider = os.getenv("LLM_PROVIDER", "hybrid").strip().lower()
-    if default_provider not in ("hybrid", "ollama", "gemini"):
+    if default_provider not in ("hybrid", "multilora", "ollama", "gemini"):
         default_provider = "hybrid"
     return {
-        "phase": "Phase 2 — Hybrid Router + Local SLM + Safety Guardrails (Real MuJoCo Physics)",
-        "branch": "phase-2-router-and-local-slm",
+        "phase": "Phase 4 — Multi-LoRA Serving + Hybrid Router (Real MuJoCo Physics)",
+        "branch": "phase-4-multi-lora-serving",
         "default_provider": default_provider,
         "providers": list_available_providers(),
         "model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip(),
