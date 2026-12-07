@@ -2,11 +2,11 @@
 
 > **Can a business—or a robotic system—escape single-vendor AI lock-in and runaway agentic token costs by combining a lightweight decision/routing layer, local Small Language Models (SLMs), and offline distillation?**
 
-This repository is a hands-on, branch-by-branch engineering lab exploring how to evolve a **Tabletop Robotic Manipulation Agent** from a monolithic cloud LLM prototype (Phase 0) into a fast, low-cost, vendor-independent **Compound AI System** powered by local SLMs (`qwen2.5:7b` via Ollama) and task-specific LoRA adapters.
+This repository is a hands-on, branch-by-branch engineering lab exploring how to evolve a **6-DOF SO-ARM100 Robotic Manipulation Agent** (running in real MuJoCo physics with Damped Least-Squares Jacobian Inverse Kinematics) from a monolithic cloud LLM prototype (Phase 0) into a fast, low-cost, vendor-independent **Compound AI System** powered by local SLMs (`qwen2.5:7b` via Ollama), offline QLoRA distillation, and Multi-LoRA serving.
 
-![Compound Robotics Agent — Interactive 3D MuJoCo Studio](docs/mujoco_studio_preview.png)
+![Compound Robotics Agent — Interactive 3D MuJoCo Studio (SO-ARM100)](docs/mujoco_studio_preview.png)
 
-*Interactive 3D MuJoCo Physics Studio (`uv run python web_app.py`): orbit/zoom the live MuJoCo tabletop workspace, run the 5 standardized benchmark scenarios or any custom prompt, and watch real-time token multiplication, latency, and estimated cost.*
+*Interactive 3D MuJoCo Physics Studio (`uv run python web_app.py`): orbit/zoom the live 6-DOF SO-ARM100 articulated manipulator (`trs_so_arm100`, Apache-2.0), switch live between Cloud Gemini, Local Ollama, Hybrid Router, and Multi-LoRA, and watch real-time token multiplication, latency, and estimated cost.*
 
 ---
 
