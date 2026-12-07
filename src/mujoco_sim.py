@@ -102,14 +102,14 @@ PHYSICS_SCENE_XML = """
     <material name="arm_dark" rgba="0.18 0.21 0.26 1" specular="0.4" shininess="0.5"/>
     <material name="arm_accent" rgba="0.18 0.68 0.95 1" specular="0.5" shininess="0.6"/>
     <material name="rubber_pad" rgba="0.12 0.78 0.95 1" specular="0.1" shininess="0.1"/>
-    <material name="bin_red_mat" rgba="0.78 0.22 0.24 0.94" specular="0.2"/>
-    <material name="bin_blue_mat" rgba="0.20 0.46 0.84 0.94" specular="0.2"/>
-    <material name="safe_mat" rgba="0.14 0.62 0.42 0.92" specular="0.15"/>
-    <material name="fold_mat" rgba="0.36 0.30 0.62 0.94" specular="0.1"/>
+    <material name="bin_red_mat" rgba="0.78 0.22 0.24 1" specular="0.2"/>
+    <material name="bin_blue_mat" rgba="0.20 0.46 0.84 1" specular="0.2"/>
+    <material name="safe_mat" rgba="0.14 0.62 0.42 1" specular="0.15"/>
+    <material name="fold_mat" rgba="0.36 0.30 0.62 1" specular="0.1"/>
     <material name="red_block_mat" rgba="0.90 0.24 0.22 1" specular="0.25" shininess="0.3"/>
     <material name="blue_block_mat" rgba="0.22 0.52 0.95 1" specular="0.25" shininess="0.3"/>
-    <material name="glass_mat" rgba="0.62 0.90 0.98 0.72" specular="0.9" shininess="0.9"/>
-    <material name="glass_broken_mat" rgba="0.95 0.28 0.20 0.85" specular="0.8" shininess="0.8"/>
+    <material name="glass_mat" rgba="0.66 0.91 0.98 0.78" specular="0.9" shininess="0.9"/>
+    <material name="glass_broken_mat" rgba="0.95 0.28 0.20 0.90" specular="0.8" shininess="0.8"/>
     <material name="cloth_mat" rgba="0.94 0.91 0.84 1" specular="0.05" shininess="0.05"/>
   </asset>
 
@@ -156,13 +156,13 @@ PHYSICS_SCENE_XML = """
     <!-- Zone 3: safe_zone at (0.50, 0.85) -->
     <body name="zone_safe" pos="0.50 0.85 0.0">
       <geom type="cylinder" pos="0 0 0.004" size="0.105 0.004" material="safe_mat"/>
-      <geom type="cylinder" pos="0 0 0.007" size="0.088 0.002" rgba="0.22 0.82 0.58 0.88" contype="0" conaffinity="0"/>
+      <geom type="cylinder" pos="0 0 0.007" size="0.088 0.002" rgba="0.22 0.82 0.58 1" contype="0" conaffinity="0"/>
     </body>
 
     <!-- Zone 4: folding_mat at (0.50, 0.45) -->
     <body name="zone_folding_mat" pos="0.50 0.45 0.0">
       <geom type="box" pos="0 0 0.003" size="0.145 0.115 0.003" material="fold_mat"/>
-      <geom type="box" pos="0 0 0.005" size="0.132 0.102 0.002" rgba="0.46 0.40 0.76 0.90" contype="0" conaffinity="0"/>
+      <geom type="box" pos="0 0 0.005" size="0.132 0.102 0.002" rgba="0.46 0.40 0.76 1" contype="0" conaffinity="0"/>
     </body>
 
     <!-- Actuated 3-DOF Cartesian Gantry + Parallel-Jaw Gripper -->
