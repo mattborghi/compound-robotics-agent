@@ -55,7 +55,7 @@ Each phase lives on its own branch so you can check out any stage, run the exact
 | `phase-0-monolithic-baseline` (`gemini-3.5-flash-lite`) | 5/5 (100%) | 0 | 6.94s *(8.8 calls)* | 11,095 in / 200 out | $1.19 |
 | `phase-1-gateway-and-evals` (`ollama/qwen2.5:7b` local) | 5/5 (100%) | 0 | 4.5s–8.7s warm *(8.4 calls)* | 0 cloud *(13,737 local)* | $0.00 |
 | `phase-2-router-and-local-slm` (`hybrid` 63%–100% local) | 5/5 (100%) | 0 | 4.4s–6.96s p50 *(6L/1C on slip)* | 4,482 in / 95 out *(-60%)* | $0.49 *(-59%)* |
-| `phase-3-lora-distillation` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
+| `phase-3-lora-distillation` (`Qwen2.5-3B` + 58 MB LoRA, 2.3 GB VRAM) | 3/5 (60%)* | 0 | 12.5s–36.3s *(5–12 calls)* | 0 cloud *(100% local)* | $0.00 |
 | `phase-4-multi-lora-serving` | *TBD* | *TBD* | *TBD* | *TBD* | *TBD* |
 
 ---
