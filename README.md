@@ -41,7 +41,7 @@ Each phase lives on its own branch so you can check out any stage, run the exact
 | **Phase 0** | `phase-0-monolithic-baseline` | Tabletop robot simulator + single cloud LLM (`google-genai` SDK) + baseline latency/cost telemetry | Done |
 | **Phase 1** | `phase-1-gateway-and-evals` | Decoupled OpenAI-compatible gateway + structured trace logging + automated golden eval suite | Done |
 | **Phase 2** | `phase-2-router-and-local-slm` | Lightweight router + local `qwen2.5:7b` (Ollama) with deterministic safety guardrails + cloud escalation fallback | Done |
-| **Phase 3** | `phase-3-lora-distillation` | Offline distillation of logged frontier traces into a task-specific LoRA adapter | Planned |
+| **Phase 3** | `phase-3-lora-distillation` | Offline distillation of logged frontier traces into a task-specific LoRA adapter | Done |
 | **Phase 4** | `phase-4-multi-lora-serving` | Multi-LoRA serving (`vLLM` with `enable_lora=True`) hosting multiple specialist robot skills on one GPU | Planned |
 
 ---
