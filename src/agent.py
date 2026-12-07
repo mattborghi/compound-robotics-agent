@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types
 
 from src.robot_sim import TabletopRobotSim
@@ -25,6 +27,8 @@ from src.robot_sim import TabletopRobotSim
 # even when executing on Google AI Studio's free tier.
 MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     # (input_usd_per_1M, output_usd_per_1M)
+    "gemini-3.5-flash-lite": (0.10, 0.40),
+    "gemini-3.5-flash": (0.30, 1.20),
     "gemini-2.5-flash": (0.15, 0.60),
     "gemini-2.5-pro": (1.25, 10.00),
     "gemini-2.0-flash": (0.10, 0.40),
@@ -120,10 +124,40 @@ class MonolithicRobotAgent:
             raise ValueError(
                 "GEMINI_API_KEY is missing. Add your free Google AI Studio key to .env"
             )
-        self.model = model or os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+        self.model = model or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
         self.max_turns = max_turns
         self.trace_path = trace_path
         self.client = genai.Client(api_key=self.api_key)
+
+    def _call_with_retry(
+        self,
+        contents: list[types.Content],
+        config: types.GenerateContentConfig,
+        max_retries: int = 5,
+    ) -> tuple[Any, float]:
+        """Call generate_content with automatic 429 rate-limit backoff (measures inference latency only)."""
+        for attempt in range(max_retries):
+            t0 = time.perf_counter()
+            try:
+                response = self.client.models.generate_content(
+                    model=self.model,
+                    contents=contents,
+                    config=config,
+                )
+                return response, (time.perf_counter() - t0) * 1000.0
+            except genai_errors.APIError as exc:
+                if getattr(exc, "code", None) == 429 and attempt < max_retries - 1:
+                    match = re.search(r"retry in (\d+(?:\.\d+)?)s", str(exc), re.IGNORECASE)
+                    wait_s = float(match.group(1)) + 2.0 if match else 30.0
+                    print(
+                        f"  [rate-limit 429] Waiting {wait_s:.1f}s before retrying "
+                        f"(attempt {attempt + 1}/{max_retries})...",
+                        flush=True,
+                    )
+                    time.sleep(wait_s)
+                    continue
+                raise
+        raise RuntimeError("Exceeded max retries on generate_content")
 
     def _build_tool_registry(self, sim: TabletopRobotSim) -> dict[str, Any]:
         return {
@@ -168,13 +202,7 @@ class MonolithicRobotAgent:
         final_text = ""
 
         for turn in range(1, self.max_turns + 1):
-            t0 = time.perf_counter()
-            response = self.client.models.generate_content(
-                model=self.model,
-                contents=contents,
-                config=config,
-            )
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            response, elapsed_ms = self._call_with_retry(contents=contents, config=config)
             total_latency_ms += elapsed_ms
 
             usage = response.usage_metadata
