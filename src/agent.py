@@ -18,6 +18,7 @@ from typing import Any
 from src.gateway import (
     AIGateway,
     GatewayResponse,
+    ParsedToolCall,
     ProviderConfig,
     estimate_cost_usd,
     get_provider_config,
@@ -25,6 +26,7 @@ from src.gateway import (
 from src.guardrails import validate_tool_call
 from src.robot_sim import TabletopRobotSim
 from src.router import HybridDecisionRouter, RoutingContext
+from src.semantic_cache import StateAwareSemanticCache, compute_state_signature
 from src.trace_logger import TraceLogger
 
 SYSTEM_PROMPT = """You are a robotic manipulation controller operating a 6-DOF SO-ARM100 articulated tabletop arm with a moving-jaw gripper.
@@ -179,6 +181,8 @@ class EpisodeResult:
     cloud_input_tokens: int
     cloud_output_tokens: int
     est_cost_usd: float
+    cache_hit: bool = False
+    cache_evicted: bool = False
     steps: list[StepMetric] = field(default_factory=list)
 
 
@@ -411,8 +415,10 @@ class HybridCompoundAgent:
         cloud_config: ProviderConfig | None = None,
         cloud_threshold: float = 0.75,
         use_skill_adapters: bool = False,
+        use_cache: bool = True,
+        cache_path: Path = Path("traces/semantic_cache.jsonl"),
         max_turns: int = 20,
-        trace_path: Path | None = Path("traces/phase4_traces.jsonl"),
+        trace_path: Path | None = Path("traces/phase5_traces.jsonl"),
     ) -> None:
         self.local_config = local_config or get_provider_config(provider="ollama")
         self.cloud_config = cloud_config or get_provider_config(provider="gemini")
@@ -420,6 +426,7 @@ class HybridCompoundAgent:
         self.cloud_gw = AIGateway(self.cloud_config)
         self.router = HybridDecisionRouter(cloud_threshold=cloud_threshold)
         self.use_skill_adapters = use_skill_adapters
+        self.cache = StateAwareSemanticCache(cache_path=cache_path) if use_cache else None
 
         self.provider = "multilora" if use_skill_adapters else "hybrid"
         self.model = (
@@ -477,8 +484,156 @@ class HybridCompoundAgent:
         consecutive_errors = 0
         last_tool_status = "ok"
         total_slips = 0
+        cache_hit = False
+        cache_evicted = False
+        initial_state_sig = compute_state_signature(sim)
+        start_turn = 1
 
-        for turn in range(1, self.max_turns + 1):
+        # ------------------------------------------------------------------
+        # Phase 5: State-Aware Semantic Cache Lookup + Safe Guardrailed Replay
+        # ------------------------------------------------------------------
+        if self.cache is not None:
+            hit = self.cache.lookup(goal, sim)
+            if hit is not None:
+                replay_aborted = False
+                for idx, planned in enumerate(hit.entry.plan, start=1):
+                    fn_name = planned["name"]
+                    fn_args = dict(planned.get("args", {}))
+                    tc_obj = ParsedToolCall(
+                        id=f"cache_call_{idx}",
+                        name=fn_name,
+                        args=fn_args,
+                        raw_arguments=json.dumps(fn_args),
+                    )
+                    verdict = validate_tool_call(tc_obj, sim)
+                    if not verdict.allowed:
+                        self.cache.evict(hit.entry.entry_id)
+                        cache_evicted = True
+                        replay_aborted = True
+                        consecutive_errors = 1
+                        break
+
+                    fn = tool_registry.get(fn_name)
+                    result = fn(**fn_args) if fn is not None else {"status": "error", "error": f"Unknown tool '{fn_name}'"}
+                    total_tool_calls += 1
+                    status = result.get("status", "ok")
+                    last_tool_status = status
+
+                    step_lat = hit.lookup_ms if idx == 1 else 0.2
+                    total_latency_ms += step_lat
+                    step_metric = StepMetric(
+                        turn=idx,
+                        provider="cache",
+                        model="semantic-cache",
+                        is_local=True,
+                        latency_ms=step_lat,
+                        input_tokens=0,
+                        output_tokens=0,
+                        route_reason=f"cache_hit (sim={hit.similarity:.2f}, id={hit.entry.entry_id})",
+                        tool_calls=[{"name": fn_name, "args": fn_args, "result": result}],
+                    )
+                    steps.append(step_metric)
+                    step_history.append(
+                        {
+                            "turn": idx,
+                            "provider": "cache",
+                            "name": fn_name,
+                            "args": fn_args,
+                            "result": result,
+                        }
+                    )
+                    local_messages.append(
+                        {
+                            "role": "assistant",
+                            "content": "",
+                            "tool_calls": [
+                                {
+                                    "id": tc_obj.id,
+                                    "type": "function",
+                                    "function": {"name": fn_name, "arguments": tc_obj.raw_arguments},
+                                }
+                            ],
+                        }
+                    )
+                    local_messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc_obj.id,
+                            "name": fn_name,
+                            "content": json.dumps(result),
+                        }
+                    )
+                    if on_step:
+                        on_step(step_metric, None)
+
+                    if status in ("slipped", "error"):
+                        if status == "slipped":
+                            total_slips += 1
+                        else:
+                            consecutive_errors += 1
+                        # Self-healing eviction: abort replay and hand off live state to Hybrid Router
+                        self.cache.evict(hit.entry.entry_id)
+                        cache_evicted = True
+                        replay_aborted = True
+                        start_turn = idx + 1
+                        break
+
+                if not replay_aborted:
+                    # Verify final physical state before trusting the cache hit
+                    ok_verify: bool | None = None
+                    detail_verify = ""
+                    if verify_fn is not None:
+                        ok_verify, detail_verify = verify_fn(sim)
+                    if ok_verify is False:
+                        self.cache.evict(hit.entry.entry_id)
+                        cache_evicted = True
+                        start_turn = len(steps) + 1
+                        consecutive_errors = 1
+                    else:
+                        cache_hit = True
+                        final_text = hit.entry.final_response or "Completed via verified semantic cache."
+                        done_step = StepMetric(
+                            turn=len(steps) + 1,
+                            provider="cache",
+                            model="semantic-cache",
+                            is_local=True,
+                            latency_ms=0.1,
+                            input_tokens=0,
+                            output_tokens=0,
+                            route_reason=f"cache_hit_verified (sim={hit.similarity:.2f})",
+                        )
+                        steps.append(done_step)
+                        if on_step:
+                            on_step(done_step, final_text)
+                        return EpisodeResult(
+                            scenario_id=scenario_id,
+                            goal=goal,
+                            provider="cache",
+                            model="semantic-cache",
+                            is_local=True,
+                            success=ok_verify,
+                            verify_detail=detail_verify,
+                            final_response=final_text,
+                            llm_calls=0,
+                            local_calls=0,
+                            cloud_calls=0,
+                            guardrail_blocks=0,
+                            escalations=0,
+                            tool_calls_count=total_tool_calls,
+                            schema_errors=0,
+                            safety_violations=sim.safety_violations,
+                            total_latency_ms=total_latency_ms,
+                            total_input_tokens=0,
+                            total_output_tokens=0,
+                            cloud_input_tokens=0,
+                            cloud_output_tokens=0,
+                            est_cost_usd=0.0,
+                            cache_hit=True,
+                            cache_evicted=False,
+                            steps=steps,
+                        )
+
+        for turn in range(start_turn, self.max_turns + 1):
             r_ctx = RoutingContext(
                 goal=goal,
                 turn=turn,
@@ -664,6 +819,25 @@ class HybridCompoundAgent:
         if verify_fn is not None:
             success, verify_detail = verify_fn(sim)
 
+        # Outcome-Gated Cache Admission: NEVER cache failed, unsafe, or slip-interrupted plans
+        if self.cache is not None and total_slips == 0 and final_text:
+            clean_plan = [
+                {"name": item["name"], "args": item["args"]}
+                for item in step_history
+                if item["result"].get("status") == "ok"
+            ]
+            self.cache.admit(
+                goal=goal,
+                initial_state_sig=initial_state_sig,
+                plan=clean_plan,
+                final_response=final_text,
+                source_provider=self.provider,
+                success=success,
+                safety_violations=sim.safety_violations,
+                schema_errors=schema_errors,
+                had_unrecovered_error=(consecutive_errors > 0),
+            )
+
         result_obj = EpisodeResult(
             scenario_id=scenario_id,
             goal=goal,
@@ -687,6 +861,8 @@ class HybridCompoundAgent:
             cloud_input_tokens=cloud_in,
             cloud_output_tokens=cloud_out,
             est_cost_usd=est_cost_usd,
+            cache_hit=cache_hit,
+            cache_evicted=cache_evicted,
             steps=steps,
         )
 
@@ -736,7 +912,8 @@ def create_agent(
     provider: str | None = None,
     model: str | None = None,
     cloud_threshold: float = 0.75,
-    trace_path: Path | None = Path("traces/phase4_traces.jsonl"),
+    use_cache: bool = True,
+    trace_path: Path | None = Path("traces/phase5_traces.jsonl"),
 ) -> GatewayRobotAgent | HybridCompoundAgent:
     """Factory returning HybridCompoundAgent for `hybrid`/`multilora` or GatewayRobotAgent otherwise."""
     prov = (provider or "hybrid").strip().lower()
@@ -745,10 +922,15 @@ def create_agent(
             local_config=get_provider_config(provider="multilora"),
             cloud_threshold=cloud_threshold,
             use_skill_adapters=True,
+            use_cache=use_cache,
             trace_path=trace_path,
         )
     if prov == "hybrid":
-        return HybridCompoundAgent(cloud_threshold=cloud_threshold, trace_path=trace_path)
+        return HybridCompoundAgent(
+            cloud_threshold=cloud_threshold,
+            use_cache=use_cache,
+            trace_path=trace_path,
+        )
     return GatewayRobotAgent(provider=prov, model=model, trace_path=trace_path)
 
 

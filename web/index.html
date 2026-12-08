@@ -92,10 +92,16 @@
             placeholder="Describe a tabletop manipulation goal (Enter to run, Shift+Enter for newline)..."
           ></textarea>
           <div class="form-footer">
-            <label class="checkbox-label" id="slip-toggle-wrap">
-              <input type="checkbox" id="inject-slip-checkbox" />
-              <span>Inject grasp slip fault</span>
-            </label>
+            <div style="display:flex; gap:0.75rem; flex-wrap:wrap; align-items:center;">
+              <label class="checkbox-label">
+                <input type="checkbox" id="use-cache-checkbox" checked />
+                <span>Semantic cache</span>
+              </label>
+              <label class="checkbox-label" id="slip-toggle-wrap">
+                <input type="checkbox" id="inject-slip-checkbox" />
+                <span>Inject grasp slip</span>
+              </label>
+            </div>
             <div class="form-actions">
               <label for="provider-select" class="visually-hidden">Model / provider</label>
               <select id="provider-select" class="provider-select" aria-label="Model / provider"></select>

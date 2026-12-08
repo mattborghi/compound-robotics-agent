@@ -39,8 +39,9 @@ def evaluate_provider(
     provider: str,
     model: str | None = None,
     scenario_ids: list[str] | None = None,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
-    agent = create_agent(provider=provider, model=model)
+    agent = create_agent(provider=provider, model=model, use_cache=use_cache)
     ids = scenario_ids or list(SCENARIOS.keys())
 
     mode_tag = (
@@ -69,8 +70,9 @@ def evaluate_provider(
             )
             results.append(res)
             status = "[green]PASS[/green]" if res.success else "[red]FAIL[/red]"
+            cache_tag = " [cyan]CACHE[/cyan]" if res.cache_hit else ""
             console.print(
-                f"{status} | {res.llm_calls} calls ({res.local_calls}L/{res.cloud_calls}C) | "
+                f"{status}{cache_tag} | {res.llm_calls} calls ({res.local_calls}L/{res.cloud_calls}C) | "
                 f"{res.total_latency_ms / 1000:.2f}s | guardrails={res.guardrail_blocks} | "
                 f"viol={res.safety_violations} | ${res.est_cost_usd * 1000:.2f}/1k"
             )
@@ -193,6 +195,11 @@ def main() -> int:
         help="Optional subset of scenario IDs to run",
     )
     parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Disable State-Aware Semantic Cache for cold-start benchmarking",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         default=Path("traces/eval_report.json"),
@@ -202,7 +209,12 @@ def main() -> int:
 
     providers = args.compare if args.compare else [args.provider or "hybrid"]
     reports = [
-        evaluate_provider(prov, model=args.model if len(providers) == 1 else None, scenario_ids=args.scenarios)
+        evaluate_provider(
+            prov,
+            model=args.model if len(providers) == 1 else None,
+            scenario_ids=args.scenarios,
+            use_cache=not args.no_cache,
+        )
         for prov in providers
     ]
 

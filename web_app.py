@@ -99,8 +99,8 @@ async def get_config() -> dict[str, Any]:
     if default_provider not in ("hybrid", "multilora", "ollama", "gemini"):
         default_provider = "hybrid"
     return {
-        "phase": "Phase 4 — Multi-LoRA Serving + Hybrid Router (Real MuJoCo Physics)",
-        "branch": "phase-4-multi-lora-serving",
+        "phase": "Phase 5 — Semantic Cache + Distinct SO-ARM100 Skill LoRAs",
+        "branch": "phase-5-semantic-cache-and-skill-loras",
         "default_provider": default_provider,
         "providers": list_available_providers(),
         "model": os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip(),
@@ -199,6 +199,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                 scenario_id = msg.get("scenario_id")
                 custom_goal = (msg.get("goal") or "").strip()
                 inject_slip = bool(msg.get("inject_slip", False))
+                use_cache = bool(msg.get("use_cache", True))
                 provider_id = (msg.get("provider") or "hybrid").strip().lower()
 
                 old_sim = sim
@@ -307,7 +308,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
                         asyncio.run_coroutine_threadsafe(_push_step(), loop).result()
 
                     def _run_blocking() -> EpisodeResult:
-                        agent = create_agent(provider=provider_id)
+                        agent = create_agent(provider=provider_id, use_cache=use_cache)
                         return agent.run(
                             sim=active_sim,
                             goal=active_goal,

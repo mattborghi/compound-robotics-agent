@@ -31,10 +31,10 @@ services:
       - --enable-auto-tool-choice
       - --tool-call-parser=hermes
       - --lora-modules
-      - skill_pick_place=/adapters/robotics_slm_lora
-      - skill_fragile_safety=/adapters/robotics_slm_lora
-      - skill_cloth_fold=/adapters/robotics_slm_lora
-      - skill_fault_recovery=/adapters/robotics_slm_lora
+      - skill_pick_place=/adapters/skill_pick_place
+      - skill_fragile_safety=/adapters/skill_fragile_safety
+      - skill_cloth_fold=/adapters/skill_cloth_fold
+      - skill_fault_recovery=/adapters/skill_fault_recovery
     deploy:
       resources:
         reservations:

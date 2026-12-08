@@ -18,6 +18,7 @@
 
   const promptForm = document.getElementById("prompt-form");
   const promptInput = document.getElementById("prompt-input");
+  const useCacheCheckbox = document.getElementById("use-cache-checkbox");
   const injectSlipCheckbox = document.getElementById("inject-slip-checkbox");
   const slipToggleWrap = document.getElementById("slip-toggle-wrap");
   const runBtn = document.getElementById("run-btn");
@@ -170,7 +171,8 @@
               return `<div class="trace-call"><span class="trace-fn">${escapeHtml(tc.name)}</span>(${escapeHtml(JSON.stringify(tc.args))}) <span class="trace-status ${escapeHtml(status)}">[${escapeHtml(status)}]</span></div>`;
             })
             .join("");
-          const locality = msg.is_local ? "LOCAL" : "CLOUD";
+          const locality =
+            msg.provider === "cache" ? "CACHE HIT" : msg.is_local ? "LOCAL" : "CLOUD";
           const routeBadge = msg.route_reason
             ? `<div class="obj-meta" style="margin-bottom:0.2rem">Route: ${escapeHtml(msg.route_reason)}</div>`
             : "";
@@ -339,7 +341,8 @@
       scenario_id: selectedScenarioId,
       goal,
       inject_slip: injectSlipCheckbox.checked,
-      provider: providerSelect ? providerSelect.value : "gemini",
+      use_cache: useCacheCheckbox ? useCacheCheckbox.checked : true,
+      provider: providerSelect ? providerSelect.value : "hybrid",
     });
   });
 
